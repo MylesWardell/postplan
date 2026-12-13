@@ -4,7 +4,7 @@ import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { ORPCError } from "@orpc/server";
 import { customAlphabet } from "nanoid";
 
-import type { DraftRow, DraftVersionRow } from "@postplan/store";
+import type { DraftRow, DraftUpdates, DraftVersionRow } from "@postplan/store";
 import type { UploadContext } from "@postplan/store";
 import { cleanText, matchesDraftSearch } from "@postplan/store";
 import type { DraftStatus } from "@postplan/store";
@@ -12,7 +12,7 @@ import type { UploadInput } from "@postplan/store";
 import { requireUploadAuth } from "@postplan/store";
 import { validateHtml } from "@postplan/store/html-policy";
 import { draftUrlBuilder, getDraftPublicUrl, getDraftRawUrl } from "@postplan/store/public-url";
-import { expired } from "@postplan/store/retention";
+import { expiryDeadline } from "@postplan/store/retention";
 
 import type { DynamoDatabase } from "./dynamo";
 import { encode, optimistic, conditionalFailure } from "./dynamo";
@@ -22,6 +22,11 @@ export interface DynamoPlan extends DraftRow {
   state: "UPLOADING" | "ACTIVE" | "DELETING" | "DELETED";
   revision: number;
   lastUploadedAt: number;
+  lastUploadedAtMs?: number;
+  // Missing on legacy rows until backfill. Only an explicit null is permanent.
+  expiresAt?: number | null;
+  documentTitle?: string;
+  titleOverridden?: boolean;
   versionCount: number;
   deletionStartedAt?: number;
   ttlAt?: number;
@@ -35,6 +40,8 @@ export interface UploadIntent {
   leaseUntil: number;
   versionNumber?: number;
   title?: string;
+  disabled?: boolean;
+  expiresAt?: number | null;
 }
 export interface DynamoVersion extends DraftVersionRow {
   sk: string;
@@ -55,43 +62,42 @@ export function available(db: DynamoDatabase, plan: DynamoPlan | undefined): pla
     !!plan &&
     plan.state === "ACTIVE" &&
     !plan.deletedAt &&
-    !expired(plan.lastUploadedAt, db.retentionDays(), db.now())
+    (plan.expiresAt === null || (typeof plan.expiresAt === "number" && plan.expiresAt > db.now()))
   );
 }
 export function activeCondition(db: DynamoDatabase, plan: DynamoPlan) {
   return {
     ConditionExpression:
-      "#state = :active AND revision = :revision AND accountId = :owner" +
-      (db.retentionDays() > 0 ? " AND lastUploadedAt > :cutoff" : ""),
+      "#state = :active AND revision = :revision AND accountId = :owner " +
+      "AND (expiresAt = :permanent OR expiresAt > :now)",
     ExpressionAttributeNames: { "#state": "state" },
     ExpressionAttributeValues: {
       ":active": "ACTIVE",
       ":revision": plan.revision,
       ":owner": plan.accountId,
-      ...(db.retentionDays() > 0
-        ? { ":cutoff": Math.floor(db.now() / 1000) - db.retentionDays() * 86400 }
-        : {}),
+      ":permanent": null,
+      ":now": db.now(),
     },
   };
 }
 const notFound = () => new ORPCError("NOT_FOUND", { message: "Draft not found." });
 
 async function listAvailablePlans(db: DynamoDatabase, accountId: string) {
-  const candidates = await db.query<DynamoPlan>({
+  const candidates = await db.query<{ draftId: string }>({
     TableName: db.tables.plans,
     IndexName: "by-account",
+    ProjectionExpression: "draftId",
     KeyConditionExpression: "accountId = :owner",
     ExpressionAttributeValues: { ":owner": accountId },
     ScanIndexForward: false,
   });
-  const result = [];
-  for (const candidate of candidates) {
-    const plan = await db.get<DynamoPlan>(db.tables.plans, { draftId: candidate.draftId });
-    if (available(db, plan) && plan.accountId === accountId) {
-      result.push(plan);
-    }
-  }
-  return result;
+  // Index pagination can repeat keys, and its order can lag the base table.
+  const ids = new Set(candidates.map((candidate) => candidate.draftId));
+  const plans = await db.batchGet<DynamoPlan>(
+    db.tables.plans,
+    Array.from(ids, (draftId) => ({ draftId })),
+  );
+  return plans.filter((plan) => available(db, plan) && plan.accountId === accountId);
 }
 
 export async function listDynamoDrafts(
@@ -126,12 +132,14 @@ export async function listDynamoDrafts(
     drafts: matching.slice(0, input.limit).map((plan) => ({
       draftId: plan.draftId,
       title: plan.title,
+      titleOverridden: !!plan.titleOverridden,
+      expiresAt: plan.expiresAt,
       description: plan.description,
       repoOrg: plan.repoOrg,
       repoName: plan.repoName,
       repoHost: plan.repoHost,
       latestVersionNumber: plan.versionCount,
-      latestVersionAt: new Date(plan.lastUploadedAt * 1000),
+      latestVersionAt: new Date(plan.lastUploadedAtMs ?? plan.lastUploadedAt * 1000),
       versionCount: plan.versionCount,
       createdAt: plan.createdAt,
       updatedAt: plan.updatedAt,
@@ -167,15 +175,18 @@ export async function getDynamoDraft(
     ExpressionAttributeValues: { ":id": draftId, ":prefix": "VERSION#" },
     ScanIndexForward: false,
   });
-  if (!available(db, await db.get<DynamoPlan>(db.tables.plans, { draftId }))) {
+  const current = await db.get<DynamoPlan>(db.tables.plans, { draftId });
+  if (!available(db, current) || current.accountId !== accountId) {
     return null;
   }
   return {
     draft: {
       draftId,
-      title: plan.title,
-      description: plan.description,
-      disabled: !!plan.disabledAt,
+      title: current.title,
+      titleOverridden: !!current.titleOverridden,
+      expiresAt: current.expiresAt,
+      description: current.description,
+      disabled: !!current.disabledAt,
       ...urls(draftId, context),
     },
     versions: versions.map(
@@ -214,11 +225,9 @@ export async function findDynamoPublicVersion(
     draftId,
     sk: versionKey(number ?? plan.versionCount),
   });
-  return version ? { draft: plan, version } : { draft: null, version: null };
+  return version && available(db, plan) ? { draft: plan, version } : { draft: null, version: null };
 }
-export type DraftUpdates = Partial<
-  Pick<DraftRow, "title" | "description" | "disabledAt" | "disabledReason" | "deletedAt">
->;
+export type { DraftUpdates } from "@postplan/store";
 export async function updateDynamoDraft(
   db: DynamoDatabase,
   accountId: string,
@@ -230,9 +239,14 @@ export async function updateDynamoDraft(
     if (!available(db, plan) || plan.accountId !== accountId) {
       throw notFound();
     }
+    const { useDocumentTitle, title, ...changes } = values;
+    const documentTitle = plan.documentTitle ?? plan.title;
     const updated = {
       ...plan,
-      ...values,
+      ...changes,
+      documentTitle,
+      title: useDocumentTitle ? documentTitle : (title ?? plan.title),
+      titleOverridden: !useDocumentTitle && (title !== undefined || !!plan.titleOverridden),
       updatedAt: new Date(db.now()),
       revision: plan.revision + 1,
       ...(values.deletedAt
@@ -334,7 +348,12 @@ export async function uploadDynamoDraft(
   const result = await optimistic(async () => {
     const persisted = await db.get<UploadIntent>(db.tables.records, { draftId, sk: intent.sk });
     if (persisted?.status === "COMMITTED" && persisted.versionNumber && persisted.title) {
-      return { versionNumber: persisted.versionNumber, title: persisted.title };
+      return {
+        versionNumber: persisted.versionNumber,
+        title: persisted.title,
+        disabled: persisted.disabled,
+        expiresAt: persisted.expiresAt,
+      };
     }
     if (!persisted || persisted.leaseUntil <= Math.floor(db.now() / 1000)) {
       throw notFound();
@@ -348,8 +367,11 @@ export async function uploadDynamoDraft(
       throw notFound();
     }
     const number = plan.versionCount + 1;
-    const title = cleanText(validation.title || plan.title || input.filename) || "Untitled Draft";
+    const documentTitle = cleanText(validation.title) ?? plan.documentTitle ?? plan.title;
+    const title = plan.titleOverridden ? plan.title : documentTitle;
+    const disabled = !!plan.disabledAt;
     const timestamp = new Date(db.now());
+    const expiresAt = expiryDeadline(timestamp.getTime(), db.retentionDays());
     const version: DynamoVersion = {
       sk: versionKey(number),
       id: versionId,
@@ -381,8 +403,11 @@ export async function uploadDynamoDraft(
       versionCount: number,
       currentVersionId: versionId,
       title,
+      documentTitle,
       updatedAt: timestamp,
       lastUploadedAt: Math.floor(timestamp.getTime() / 1000),
+      lastUploadedAtMs: timestamp.getTime(),
+      expiresAt,
       description: cleanText(input.description, 1000) ?? plan.description,
       repoOrg: cleanText(metadata.repoOrg) ?? plan.repoOrg,
       repoName: cleanText(metadata.repoName) ?? plan.repoName,
@@ -432,7 +457,9 @@ export async function uploadDynamoDraft(
         Update: {
           TableName: db.tables.records,
           Key: { draftId, sk: intent.sk },
-          UpdateExpression: "SET #status = :committed, versionNumber = :number, title = :title",
+          UpdateExpression:
+            "SET #status = :committed, versionNumber = :number, title = :title, " +
+            "disabled = :disabled, expiresAt = :expiresAt",
           ConditionExpression: "#status = :pending AND leaseUntil > :now",
           ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: {
@@ -440,12 +467,14 @@ export async function uploadDynamoDraft(
             ":pending": "PENDING",
             ":number": number,
             ":title": title,
+            ":disabled": disabled,
+            ":expiresAt": expiresAt,
             ":now": Math.floor(db.now() / 1000),
           },
         },
       },
     ]);
-    return { versionNumber: number, title };
+    return { versionNumber: number, title, disabled, expiresAt };
   });
   return {
     ok: true as const,
@@ -454,7 +483,9 @@ export async function uploadDynamoDraft(
     ...result,
     requestId: ctx.requestId,
     ...urls(draftId, ctx),
-    warnings: validation.warnings,
+    warnings: result.disabled
+      ? [...validation.warnings, "Public access is disabled."]
+      : validation.warnings,
   };
 }
 
@@ -463,7 +494,7 @@ export async function claimExpiredPlan(db: DynamoDatabase, plan: DynamoPlan): Pr
   const abandoned = plan.state === "UPLOADING" && plan.createdAt.getTime() / 1000 <= now - 86400;
   if (
     !abandoned &&
-    (plan.state !== "ACTIVE" || !expired(plan.lastUploadedAt, db.retentionDays(), db.now()))
+    (plan.state !== "ACTIVE" || typeof plan.expiresAt !== "number" || plan.expiresAt > db.now())
   ) {
     return false;
   }
@@ -474,7 +505,8 @@ export async function claimExpiredPlan(db: DynamoDatabase, plan: DynamoPlan): Pr
         Key: { draftId: plan.draftId },
         UpdateExpression: "SET #state = :deleting, deletionStartedAt = :now, revision = :next",
         ConditionExpression:
-          "#state = :previous AND revision = :revision AND lastUploadedAt = :uploaded",
+          "#state = :previous AND revision = :revision AND lastUploadedAt = :uploaded" +
+          (abandoned ? "" : " AND expiresAt = :deadline"),
         ExpressionAttributeNames: { "#state": "state" },
         ExpressionAttributeValues: {
           ":deleting": "DELETING",
@@ -483,6 +515,7 @@ export async function claimExpiredPlan(db: DynamoDatabase, plan: DynamoPlan): Pr
           ":previous": plan.state,
           ":revision": plan.revision,
           ":uploaded": plan.lastUploadedAt,
+          ...(abandoned ? {} : { ":deadline": plan.expiresAt }),
         },
       }),
     );

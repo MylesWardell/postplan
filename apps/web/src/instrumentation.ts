@@ -5,14 +5,59 @@ import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { NodeSDK } from "@opentelemetry/sdk-node";
 import { BatchSpanProcessor } from "@opentelemetry/sdk-trace";
+import type { ReadableSpan } from "@opentelemetry/sdk-trace";
 import { ORPCInstrumentation } from "@orpc/opentelemetry";
+
+import { requestMethod, routeTemplate } from "@postplan/store/telemetry";
+
+export { routeTemplate };
+
+// Third-party instrumentation can add raw URLs, object keys and exception messages
+// even when our server span is clean. Only retain known fields before batching.
+class RequestSpanProcessor extends BatchSpanProcessor {
+  override onEnd(span: ReadableSpan) {
+    const scope = span.instrumentationScope.name;
+    const server = scope === "postplan";
+    const rpc = scope === "@orpc/opentelemetry";
+    const attributes = server
+      ? {
+          "http.request.method": span.attributes["http.request.method"],
+          "http.route": span.attributes["http.route"],
+          "http.response.status_code": span.attributes["http.response.status_code"],
+        }
+      : {};
+    const name = server || (rpc && /^[\w./-]+$/.test(span.name)) ? span.name : scope;
+    super.onEnd({
+      name,
+      attributes,
+      status: { code: span.status.code },
+      links: [],
+      events: [],
+      spanContext: () => ({ ...span.spanContext(), traceState: undefined }),
+      parentSpanContext: span.parentSpanContext && {
+        ...span.parentSpanContext,
+        traceState: undefined,
+      },
+      kind: span.kind,
+      resource: span.resource,
+      instrumentationScope: span.instrumentationScope,
+      startTime: span.startTime,
+      endTime: span.endTime,
+      duration: span.duration,
+      ended: span.ended,
+      droppedAttributesCount: span.droppedAttributesCount,
+      droppedEventsCount: span.droppedEventsCount,
+      droppedLinksCount: span.droppedLinksCount,
+    });
+  }
+}
 
 // Enable export only when a collector is configured; never assume a local Jaeger instance.
 const endpoint = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
 // Lambda freezes the sandbox after each response, so buffered spans must be flushed per request.
 const lambda = Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
 const processor = endpoint
-  ? new BatchSpanProcessor({ exporter: new OTLPTraceExporter({ url: endpoint }) })
+  ? new RequestSpanProcessor({ exporter: new OTLPTraceExporter({ url: endpoint }) })
   : undefined;
 const sdk = processor
   ? new NodeSDK({
@@ -22,6 +67,11 @@ const sdk = processor
         ...(process.env.DD_VERSION ? { "service.version": process.env.DD_VERSION } : {}),
       }),
       spanProcessors: [processor],
+      // The configured endpoint is for traces. Avoid implicit localhost exports
+      // of unfiltered logs and metrics from the SDK.
+      logRecordProcessors: [],
+      metricReaders: [],
+      autoDetectResources: false,
       instrumentations: [getNodeAutoInstrumentations(), new ORPCInstrumentation()],
     })
   : undefined;
@@ -33,28 +83,6 @@ const headerGetter: TextMapGetter<Headers> = {
   keys: (headers) => [...headers.keys()],
 };
 
-// Path segments that are followed by a caller-chosen identifier, except fixed routes.
-const identifierParents = new Set(["d", "drafts", "keys", "v"]);
-const fixedSegments = new Set(["totals"]);
-
-/** Collapses draft IDs, key IDs and version numbers so span names stay low-cardinality. */
-export function routeTemplate(pathname: string): string {
-  const segments = pathname.split("/");
-  return (
-    segments
-      .map((segment, index) =>
-        segment &&
-        !fixedSegments.has(segment) &&
-        (identifierParents.has(segments[index - 1] ?? "") ||
-          /^\d+$/.test(segment) ||
-          /^[0-9a-f-]{32,36}$/i.test(segment))
-          ? ":id"
-          : segment,
-      )
-      .join("/") || "/"
-  );
-}
-
 /** Wraps one HTTP request in a server span; a no-op tracer is used when export is disabled. */
 export async function traceRequest(
   request: Request,
@@ -63,18 +91,16 @@ export async function traceRequest(
   if (!sdk) {
     return handle();
   }
-  const url = new URL(request.url);
-  const route = routeTemplate(url.pathname);
+  const route = routeTemplate(new URL(request.url).pathname);
+  const method = requestMethod(request.method);
   try {
     return await tracer.startActiveSpan(
-      `${request.method} ${route}`,
+      `${method} ${route}`,
       {
         kind: SpanKind.SERVER,
         attributes: {
-          "http.request.method": request.method,
+          "http.request.method": method,
           "http.route": route,
-          "url.path": url.pathname,
-          "server.address": url.hostname,
         },
       },
       // Bun.serve is not auto-instrumented, so continue any caller's W3C trace here.
@@ -88,7 +114,6 @@ export async function traceRequest(
           }
           return response;
         } catch (error) {
-          span.recordException(error as Error);
           span.setStatus({ code: SpanStatusCode.ERROR });
           throw error;
         } finally {

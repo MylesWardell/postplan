@@ -19,7 +19,7 @@ const application = createApplication(
     store: createCloudflareStore(bindings).store,
     ...applicationStorage(bindings.POSTPLAN_DB, bindings.HTML_BUCKET),
   },
-  { compressResponse: false, enableEvlog: false, renderFrontend },
+  { compressResponse: false, enableApiLogs: false, renderFrontend },
 );
 
 export default {

@@ -100,9 +100,13 @@ frontend.post("/dashboard/drafts/:draftId/:action", authenticated, async (c) => 
     case "update":
       await caller.drafts.update({
         draftId,
-        title: form.title ?? "",
+        title:
+          form.originalTitle && form.originalTitle === form.title ? undefined : (form.title ?? ""),
         description: form.description || null,
       });
+      break;
+    case "document-title":
+      await caller.drafts.update({ draftId, useDocumentTitle: true });
       break;
     case "disable":
       await caller.drafts.disable({ draftId });

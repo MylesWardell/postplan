@@ -10,7 +10,11 @@ import { accounts, apiKeys, identities } from "./schema";
 
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
 
-export async function seedAccounts(db: Database, bootstrapKey?: string): Promise<void> {
+export async function seedAccounts(
+  db: Database,
+  bootstrapKey?: string,
+  rotate = true,
+): Promise<void> {
   if (!bootstrapKey) {
     return;
   }
@@ -32,10 +36,12 @@ export async function seedAccounts(db: Database, bootstrapKey?: string): Promise
         })
         .onConflictDoUpdate({
           target: apiKeys.id,
+          setWhere: rotate ? ne(apiKeys.keyHash, hash(bootstrapKey)) : sql`0`,
           set: {
             keyHash: hash(bootstrapKey),
             name: "Bootstrap API Key",
             revokedAt: null,
+            lastUsedAt: null,
           },
         }),
     ),

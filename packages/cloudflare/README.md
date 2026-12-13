@@ -45,6 +45,6 @@ Use those same build and deploy commands in Workers Builds, with `/` as the root
 
 `MAX_HTML_BYTES` controls upload size; production defaults to 32 KiB. Storage reservations are lifetime limits: 2,000 writes, 1 GiB of uploaded HTML and 250,000 reads. Failed operations can consume reservations; deletion does not refund them. A stop latch or exhausted budget blocks storage access.
 
-`PLAN_RETENTION_DAYS` defaults to 90; `0` disables automatic expiry. Add an hourly Cron trigger (`0 * * * *`) to run cleanup. Each invocation handles up to 25 plans and 25 versions. The [usage guard](usage/README.md) can stop traffic and cleanup; redeploying does not clear its D1 latch.
+`PLAN_RETENTION_DAYS` defaults to 90. Each successful upload records its deadline. Zero disables expiry for future uploads only. Before upgrading, [backfill existing drafts under the previous policy](../../docs/publication.md). Add an hourly Cron trigger (`0 * * * *`) to run cleanup. Each invocation handles up to 25 plans and 25 versions. The [usage guard](usage/README.md) can stop traffic and cleanup; redeploying does not clear its D1 latch.
 
 See [configuration](../../docs/configuration.md) for login rules and [benchmarks](../../benchmark/cloudflare/README.md) for local CPU measurements.

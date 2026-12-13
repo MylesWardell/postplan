@@ -59,8 +59,8 @@ async function authCallback(req: Request, store: Store): Promise<Response> {
       redirectUri: callbackUrl(),
     });
     claims = await verifyIdToken(tokens.id_token, { audOrigin: webOrigin() });
-  } catch (error) {
-    console.error("shoo sign-in failed:", error);
+  } catch {
+    console.error("Shoo code exchange or ID token verification failed");
     return messageResponse(
       "Sign-in unavailable",
       "Sign-in could not be completed. Please retry.",

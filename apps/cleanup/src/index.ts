@@ -29,6 +29,8 @@ export async function handler() {
   });
   try {
     const result = await cleanupPlans(db, storage);
+    // Counts and timestamps only. Cursors may contain draft or object identifiers.
+    console.log(JSON.stringify({ event: "cleanup_progress", ...result }));
     const namespace = process.env.CLEANUP_METRIC_NAMESPACE;
     if (namespace) {
       const metrics = new CloudWatchClient({});
@@ -58,7 +60,7 @@ export async function handler() {
 if (import.meta.main) {
   const runtime = process.env.AWS_LAMBDA_RUNTIME_API;
   if (!runtime) {
-    console.log(await handler());
+    await handler();
   } else {
     const base = `http://${runtime}/2018-06-01/runtime/invocation`;
     while (true) {

@@ -1,5 +1,6 @@
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
+  BatchGetCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -33,6 +34,28 @@ export class DynamoDatabase {
       new GetCommand({ TableName: table, Key: key, ConsistentRead: true }),
     );
     return response.Item ? (decode(response.Item) as T) : undefined;
+  }
+  async batchGet<T>(table: string, keys: Item[]): Promise<T[]> {
+    const items: T[] = [];
+    for (let offset = 0; offset < keys.length; offset += 100) {
+      let pending = keys.slice(offset, offset + 100);
+      for (let retry = 0; pending.length; retry++) {
+        const response = await this.client.send(
+          new BatchGetCommand({
+            RequestItems: { [table]: { Keys: pending, ConsistentRead: true } },
+          }),
+        );
+        items.push(...(response.Responses?.[table] ?? []).map((item) => decode(item) as T));
+        pending = response.UnprocessedKeys?.[table]?.Keys ?? [];
+        if (pending.length) {
+          if (retry >= 7) {
+            throw new Error("Draft lookup batch remained unprocessed.");
+          }
+          await Bun.sleep(Math.min(1000, 25 * 2 ** retry) * (0.5 + Math.random() / 2));
+        }
+      }
+    }
+    return items;
   }
   async put(table: string, item: Item, condition?: string) {
     await this.client.send(

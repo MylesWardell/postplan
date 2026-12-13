@@ -82,13 +82,13 @@ The app enforces uniqueness/ownership via conditional transactions and uses cons
 
 ## Retention operations
 
-Set `plan_retention_days` in tfvars (or `TF_VAR_plan_retention_days`) to configure `PLAN_RETENTION_DAYS` identically on both functions: default 90, 0 disables automatic expiry. Values are whole nonnegative days with a safe-arithmetic ceiling. The application computes age from the last successful upload and applies changes to existing plans.
+Set `plan_retention_days` in tfvars (or `TF_VAR_plan_retention_days`) to configure `PLAN_RETENTION_DAYS` identically on both functions: default 90, 0 disables automatic expiry. Values are whole nonnegative days with a safe-arithmetic ceiling. Successful uploads persist the new deadline. Existing installations must [preview and backfill deadlines](../../packages/store-dynamodb/README.md) under the previous policy before cutover.
 
 The cleanup worker claims stale plans conditionally, waits 24 hours, deletes S3 and child records with retries, then sets a seven-day tombstone TTL. The worker pages through results, preserves failed work, reconciles upload intents/orphans and emits `OldestPendingAgeSeconds` (zero when idle) without dimensions to `Postplan/<name>` after every successful run. The overdue alarm treats missing metrics as failure when cleanup is enabled.
 
 Before enabling `cleanup_enabled`, verify the real worker against disposable records, partial failures and its failure destination. Scheduler delivery failures and asynchronous worker failures go to the failure queue; retain/replay messages and inspect durable database work records. The queue retains messages for 14 days, so it is not the only retry ledger.
 
-For policy changes, first apply with cleanup disabled, wait for running workers to finish, update retention on both functions, drain old app invocations, then enable cleanup in a separate apply. Preview candidates before shortening retention. Setting 0 does not cancel already-claimed deletions or resurrect deleted data.
+For policy changes, first apply with cleanup disabled, wait for running workers to finish, update retention on both functions, drain old app invocations, then enable cleanup in a separate apply. Existing deadlines and cleanup claims survive changes, including setting 0.
 
 PITR retains durable metadata for seven days; it cannot recover deleted HTML. No age-based TTL is placed on identities or version rows. New HTML buckets are unversioned; importing a versioned bucket requires a worker that explicitly deletes object versions/delete markers. Terraform state retains its independent version history.
 
@@ -118,7 +118,7 @@ CNAME records. `domain_targets` describes the regional API origins, not the publ
 DNS destination in this mode. Confirm VPN access and off-VPN denial for dashboard,
 plan, raw HTML and API paths, plus direct-origin denial, before accepting deployment.
 
-For permanent plan history set `plan_retention_days = 0` and keep
+For permanent history on future uploads set `plan_retention_days = 0` and keep
 `cleanup_enabled = false`. Plan-table TTL is explicitly disabled; temporary rate
 limits still expire. No S3 lifecycle rule expires plan content. This retains
 versions, but does not make the application an immutable compliance archive or

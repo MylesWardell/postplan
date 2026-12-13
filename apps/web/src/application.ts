@@ -14,7 +14,7 @@ import type { AppRequestContext } from "./frontend/context.server";
 
 export interface ApplicationOptions {
   compressResponse?: boolean;
-  enableEvlog?: boolean;
+  enableApiLogs?: boolean;
   renderFrontend: (request: Request, context: AppRequestContext) => Promise<Response>;
 }
 
@@ -22,7 +22,7 @@ export function createApplication(deps: ServerDependencies, options: Application
   const createContext = createContextFactory(deps);
   const api = createApiHandler(createContext, {
     compressResponse: options.compressResponse ?? true,
-    enableEvlog: options.enableEvlog ?? true,
+    enableApiLogs: options.enableApiLogs ?? true,
   });
   const upload = createUploadHandler(createContext);
   const app = new Hono<{ Bindings: { peerIp: string | null } }>();

@@ -2,7 +2,7 @@ import type { DraftStatus } from "@postplan/api";
 
 import { Layout } from "../layout";
 import type { loadDashboard } from "../loaders";
-import { date, Status } from "../shared";
+import { date, Status, uploadCommand } from "../shared";
 
 function dashboardHref(query: string, status: DraftStatus, cursor?: string) {
   const params = new URLSearchParams();
@@ -159,7 +159,7 @@ export function DashboardPage({
       </section>
       <div class="hint">
         <span>Upload a new draft from your terminal.</span>
-        <code>postplan upload ./plan.html</code>
+        <code>{uploadCommand()}</code>
       </div>
     </Layout>
   );

@@ -27,7 +27,8 @@
     "@orpc/server": "catalog:",
     "@postplan/store": "workspace:*",
     "drizzle-orm": "catalog:",
-    "nanoid": "catalog:"
+    "nanoid": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@types/bun": "catalog:",

@@ -9,7 +9,11 @@ import type * as schema from "./schema";
 export type Database = Pick<
   BaseSQLiteDatabase<"sync" | "async", unknown, typeof schema>,
   "select" | "insert" | "update" | "delete" | "get"
-> & { atomic(statements: Query[]): Promise<void> };
+> & {
+  retentionDays?: number;
+  // The optional final SELECT observes exactly the rows published by this batch.
+  atomic(statements: Query[], select?: Query): Promise<Record<string, unknown> | undefined>;
+};
 
 const dialect = new SQLiteSyncDialect({ casing: "snake_case" });
 

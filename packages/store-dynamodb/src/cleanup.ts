@@ -21,12 +21,31 @@ export async function cleanupPlans(
   deadline = Date.now() + 240_000,
 ) {
   const seconds = () => Math.floor(db.now() / 1000);
-  let oldest = 0;
   const checkpoint = { draftId: "_cleanup", sk: "CURSOR" };
-  const saved = await db.get<{ plans?: Item; objects?: string }>(db.tables.records, checkpoint);
+  const saved = await db.get<{
+    plans?: Item;
+    objects?: string;
+    scanningObjects?: boolean;
+    oldestPendingAgeSeconds?: number;
+    lastCompletedAt?: number | null;
+  }>(db.tables.records, checkpoint);
   let cursor = saved?.plans;
+  let oldest = saved?.oldestPendingAgeSeconds ?? 0;
   let processed = 0;
-  do {
+  let planPages = 0;
+  let objectPages = 0;
+  const progress = (scanComplete: boolean) => ({
+    processed,
+    planPages,
+    objectPages,
+    scanComplete,
+    oldestPendingAgeSeconds: oldest,
+    lastCompletedAt: scanComplete ? seconds() : (saved?.lastCompletedAt ?? null),
+  });
+  // The final plan page can exhaust the invocation. Save the phase even when
+  // there is no object cursor yet, otherwise the next run restarts at plan one.
+  let scanningObjects = saved?.scanningObjects ?? false;
+  while (!scanningObjects) {
     const page = await db.scanPage({
       TableName: db.tables.plans,
       ConsistentRead: true,
@@ -92,15 +111,19 @@ export async function cleanupPlans(
       processed++;
     }
     cursor = page.LastEvaluatedKey;
+    scanningObjects = !cursor;
+    planPages++;
     await db.put(db.tables.records, {
       ...checkpoint,
-      ...(cursor ? { plans: cursor } : {}),
+      ...(cursor ? { plans: cursor } : { scanningObjects: true }),
       ...(saved?.objects ? { objects: saved.objects } : {}),
+      oldestPendingAgeSeconds: oldest,
+      lastCompletedAt: saved?.lastCompletedAt,
     });
     if (Date.now() >= deadline) {
-      return { processed, oldestPendingAgeSeconds: oldest };
+      return progress(false);
     }
-  } while (cursor);
+  }
 
   let objectCursor = saved?.objects;
   do {
@@ -166,15 +189,20 @@ export async function cleanupPlans(
       }
     }
     objectCursor = page.cursor;
+    objectPages++;
+    const result = progress(!objectCursor);
     await db.put(db.tables.records, {
       ...checkpoint,
-      ...(objectCursor ? { objects: objectCursor } : {}),
+      lastCompletedAt: result.lastCompletedAt,
+      ...(objectCursor
+        ? { scanningObjects: true, objects: objectCursor, oldestPendingAgeSeconds: oldest }
+        : {}),
     });
-    if (Date.now() >= deadline) {
-      break;
+    if (!objectCursor) {
+      return result;
     }
-  } while (objectCursor);
-  return { processed, oldestPendingAgeSeconds: oldest };
+  } while (Date.now() < deadline);
+  return progress(false);
 }
 
 async function cleanAbandonedIntents(db: DynamoDatabase, storage: CleanupStorage, draftId: string) {

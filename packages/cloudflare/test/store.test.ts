@@ -11,15 +11,17 @@ import {
   identities,
   draftVersions,
   drafts,
+  pendingUploads,
   uploadEvents,
 } from "@postplan/store-drizzle/schema";
 
-import migration from "../../store-drizzle/drizzle/0000_same_vulcan.sql?raw";
+import { deadlineSql } from "../deploy/deadlines";
 import applicationSchema from "../deploy/schema.sql?raw";
 import { applicationStorage } from "../src/application-storage";
 import { cleanup } from "../src/cleanup";
 import { assertSqliteDatabase } from "../src/configuration";
 import { createCloudflareStore, createDatabase } from "../src/database";
+import { fixtureMigrations } from "../src/fixture-migrations";
 
 test("Cloudflare only accepts SQLite", () => {
   expect(() => assertSqliteDatabase(undefined)).not.toThrow();
@@ -31,10 +33,7 @@ test("Cloudflare only accepts SQLite", () => {
 
 beforeEach(async () => {
   await env.POSTPLAN_DB.batch(
-    migration
-      .split("--> statement-breakpoint")
-      .filter((statement) => statement.trim())
-      .map((statement) => env.POSTPLAN_DB.prepare(statement)),
+    fixtureMigrations.map((statement) => env.POSTPLAN_DB.prepare(statement)),
   );
   await env.POSTPLAN_DB.batch(
     applicationSchema
@@ -55,7 +54,8 @@ test("expired drafts stop serving before bounded cleanup removes objects and pre
   if (!result.ok) {
     throw new Error("Upload failed");
   }
-  await db.update(draftVersions).set({ createdAt: new Date(Date.now() - 100 * 86400000) });
+  expect(result.expiresAt).toBeGreaterThan(Date.now());
+  await db.update(drafts).set({ expiresAt: Date.now() });
   expect((await store.drafts.findPublicVersion({ draftId: result.draftId })).draft).toBeNull();
   const now = Date.now();
   await cleanup(env, now);
@@ -83,6 +83,103 @@ async function fixture() {
   };
   return { store, context, db: createDatabase(env.POSTPLAN_DB) };
 }
+
+test("expiry during PUT fences publication and stays final after a policy change", async () => {
+  const { store, context, db } = await fixture();
+  const input = { html: "<!doctype html><title>Draft</title><p>A</p>" };
+  const first = await store.drafts.upload({ context, input });
+  if (!first.ok) {
+    throw new Error("Upload failed");
+  }
+  const { draftId } = first;
+  const accountId = "acct_bootstrap";
+  await expect(
+    store.drafts.upload({
+      context: {
+        ...context,
+        putHtml: async () => {
+          await db.update(drafts).set({ expiresAt: Date.now() });
+        },
+      },
+      input: { ...input, draftId },
+    }),
+  ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  expect(await db.select().from(draftVersions)).toHaveLength(1);
+  const before = process.env.PLAN_RETENTION_DAYS;
+  try {
+    for (const days of ["365", "0"]) {
+      process.env.PLAN_RETENTION_DAYS = days;
+      const api = createCloudflareStore(env).store.drafts;
+      expect((await api.findPublicVersion({ draftId, versionNumber: 1 })).version).toBeNull();
+      expect(await api.detail({ accountId, context, draftId })).toBeNull();
+      expect(await api.totals({ accountId })).toEqual({ drafts: 0, published: 0, versions: 0 });
+      expect(
+        (await api.list({ accountId, context, status: "all", limit: 10 })).drafts,
+      ).toHaveLength(0);
+      await expect(
+        api.update({ accountId, draftId, values: { title: "Restore" } }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(api.upload({ context, input: { ...input, draftId } })).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      });
+    }
+    const api = createCloudflareStore(env).store.drafts;
+    expect(await api.upload({ context, input })).toMatchObject({ ok: true, expiresAt: null });
+    await cleanup(env, Date.now() + 86400000);
+    expect((await api.totals({ accountId })).published).toBe(1);
+    expect(
+      (await db.select().from(drafts).where(eq(drafts.id, draftId)))[0]?.deletedAt,
+    ).toBeTruthy();
+  } finally {
+    if (before === undefined) {
+      delete process.env.PLAN_RETENTION_DAYS;
+    } else {
+      process.env.PLAN_RETENTION_DAYS = before;
+    }
+  }
+});
+
+test("a writer cannot publish after its lease lapses", async () => {
+  const { store, context, db } = await fixture();
+  await expect(
+    store.drafts.upload({
+      input: { html: "<!doctype html><title>Late</title><p>Late</p>" },
+      context: {
+        ...context,
+        putHtml: async (key, html) => {
+          await env.HTML_BUCKET.put(key, html);
+          await db.update(pendingUploads).set({ leaseUntil: Date.now() });
+        },
+      },
+    }),
+  ).rejects.toThrow();
+  expect(await db.select().from(drafts)).toHaveLength(0);
+  expect(await db.select().from(pendingUploads)).toHaveLength(1);
+  expect((await env.HTML_BUCKET.list()).objects).toHaveLength(1);
+});
+
+test("D1 legacy rows fail closed until a one-time backfill under the prior policy", async () => {
+  const { store, context, db } = await fixture();
+  const result = await store.drafts.upload({
+    context,
+    input: { html: "<!doctype html><title>Old</title><p>Old</p>" },
+  });
+  if (!result.ok) {
+    throw new Error("Upload failed");
+  }
+  const { draftId } = result;
+  const old = Date.now() - 100 * 86400000;
+  await db.update(draftVersions).set({ createdAt: new Date(old) });
+  await db.update(drafts).set({ expiresAt: null });
+  expect((await store.drafts.findPublicVersion({ draftId })).draft).toBeNull();
+  const preview = () => env.POSTPLAN_DB.prepare(deadlineSql("90", false)).first();
+  expect(await preview()).toEqual({ eligible: 1, expired: 1, missing_version: 0 });
+  await env.POSTPLAN_DB.prepare(deadlineSql("90", true)).run();
+  await env.POSTPLAN_DB.prepare(deadlineSql("0", true)).run();
+  expect(await preview()).toEqual({ eligible: 0, expired: 0, missing_version: 0 });
+  expect((await db.select().from(drafts))[0]?.expiresAt).toBe(old + 90 * 86400000);
+  expect((await store.drafts.findPublicVersion({ draftId })).draft).toBeNull();
+});
 
 test("D1 shares account lifecycle and preserves identity under concurrent first logins", async () => {
   const { store, db } = await fixture();

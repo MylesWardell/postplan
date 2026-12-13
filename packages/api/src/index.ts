@@ -49,7 +49,7 @@ export const contract = {
       .meta(openapi({ method: "POST", path: "/drafts/{draftId}/enable", tags: ["Drafts"] }))
       .input(schemas.draftId)
       .output(schemas.ok),
-    upload: publicContract
+    upload: protectedContract
       .meta(
         openapi({
           method: "POST",
@@ -58,7 +58,11 @@ export const contract = {
           outputStructure: "detailed",
         }),
       )
-      .errors({ UNPROCESSABLE_CONTENT: { data: schemas.uploadRejected } })
+      .errors({
+        PAYLOAD_TOO_LARGE: {},
+        UNSUPPORTED_MEDIA_TYPE: {},
+        UNPROCESSABLE_CONTENT: { data: schemas.uploadRejected },
+      })
       .input(schemas.uploadInput)
       .output(schemas.uploadOutput),
   },

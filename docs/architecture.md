@@ -2,7 +2,7 @@
 
 ## Application structure
 
-`packages/api` defines the public oRPC contract, including HTTP routes, status codes, schemas, and client types. `apps/web/src/routers` implements it through the provider-independent `@postplan/store` client. `packages/store` defines internal account/draft store contracts; `packages/store-drizzle` and `packages/store-dynamodb` implement them with Drizzle/SQLite and DynamoDB respectively. Backend selection happens at startup. Keep every oRPC package on the pinned `2.0.0-beta.35` generation and review upgrades with the contract and transport tests.
+`packages/api` defines the public oRPC contract, including HTTP routes, status codes, schemas, and client types. `apps/web/src/routers` implements it through the provider-independent `@postplan/store` client. `packages/store` defines internal account/draft store contracts; `packages/store-drizzle` and `packages/store-dynamodb` implement them with Drizzle/SQLite and DynamoDB respectively. Backend selection happens at startup. Keep every oRPC package on the generation pinned in the root dependency catalog and review upgrades with the contract and transport tests.
 
 Hono is the shared HTTP server framework for Bun, Lambda and Cloudflare. It routes `POST /api/uploads` directly to schema validation and the store upload operation, returning plain JSON without the oRPC HTTP handler/plugin pipeline. The other API paths retain oRPC, and the upload contract remains available to typed clients and OpenAPI documentation. Uploads preserve bearer authentication, IP/key quotas and rate-limit headers, request IDs, CORS, bounded JSON/decompression, and the existing TypeScript HTML policy. Runtime adapters retain their gateway, storage-budget and static-asset handling.
 
@@ -39,7 +39,7 @@ The API is mounted at `/api`; `/api/spec.json` serves the generated OpenAPI docu
 | `drafts`  | `list`, `totals`, `detail`, `upload`, `update`, `disable`, `enable`, `delete` |
 | `apiKeys` | `list`, `create`, `revoke`                                                    |
 
-Protected procedures derive ownership from a bearer key or verified browser session. They do not accept an account ID from the client. Session mutations require the application's exact Origin, and invalid bearer keys fail instead of falling back to anonymous access.
+Protected HTTP API routes require a bearer key. Dashboard loaders and forms use an in-process caller with a verified session. In-process uploads still require a key. The HTTP upload handler applies IP and key limits before decoding. The Worker gateway first buffers a bounded body. They do not accept an account ID from the client. Session mutations require the application's exact Origin, and invalid bearer keys fail instead of falling back to anonymous access.
 
 The server uses oRPC's standard error shape: `code`, `message`, and optional `data`. Uploads return 201 for a new draft, 200 for a new version, and 422 when HTML validation fails. REST dates use ISO strings.
 
@@ -68,7 +68,7 @@ Draft updates store HTML before opening a synchronous SQLite immediate transacti
 
 The server validates every upload. It permits inline classic scripts but rejects external and module scripts, inline event handlers, JavaScript URLs, forms, frames, embeds, and meta refresh. Stored drafts are then served byte for byte without browser detection or wrapper markup.
 
-Draft responses include `X-Postplan-Draft-Id` and `X-Postplan-Draft-Version`. Their Content Security Policy blocks script execution, network connections, and form submission when a person opens a draft in a browser. The policy does not alter the HTML returned to command-line tools or agents.
+Draft responses include `X-Postplan-Draft-Id` and `X-Postplan-Draft-Version`. Their Content Security Policy blocks script execution, fetch connections, and form submission when a person opens a draft in a browser. HTTPS images can still send external requests. The policy does not alter the HTML returned to command-line tools or agents.
 
 The upload response includes `publicUrl` and `rawUrl`. The `/raw` routes are aliases for the same bytes:
 

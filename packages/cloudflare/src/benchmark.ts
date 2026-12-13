@@ -14,10 +14,10 @@ import { DurableObject } from "cloudflare:workers";
 import { createApplication } from "@postplan/web/application";
 import { renderFrontend } from "@postplan/web/astro-render";
 
-import migration from "../../store-drizzle/drizzle/0000_same_vulcan.sql?raw";
 import budgetSchema from "../deploy/schema.sql?raw";
 import { applicationStorage } from "./application-storage";
 import { createCloudflareStore } from "./database";
+import { fixtureMigrations } from "./fixture-migrations";
 import { handleCloudflareRequest } from "./request-pipeline";
 
 type Value = string | number | null | ArrayBuffer;
@@ -139,7 +139,7 @@ export class RateLimit extends DurableObject {
     const sql = this.ctx.storage.sql;
     transaction = (fn) => this.ctx.storage.transactionSync(fn);
     if (!sql.exec("SELECT name FROM sqlite_master WHERE name='drafts'").toArray().length) {
-      for (const part of migration.split("--> statement-breakpoint")) {
+      for (const part of fixtureMigrations) {
         sql.exec(part);
       }
       sql.exec(budgetSchema);
@@ -186,7 +186,7 @@ export class RateLimit extends DurableObject {
         },
         ...applicationStorage(db, bucket),
       },
-      { compressResponse: false, enableEvlog: false, renderFrontend },
+      { compressResponse: false, enableApiLogs: false, renderFrontend },
     );
     return (incoming: Request) => handleCloudflareRequest(incoming, env, application);
   }

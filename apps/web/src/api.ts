@@ -1,4 +1,3 @@
-import { EvlogHandlerPlugin } from "@orpc/evlog";
 import { SmartCoercionHandlerPlugin } from "@orpc/json-schema";
 import { OpenAPIGenerator } from "@orpc/openapi";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
@@ -13,16 +12,18 @@ import {
 } from "@orpc/server/plugins";
 import { ZodToJsonSchemaConverter } from "@orpc/zod";
 
+import { config } from "#config";
 import { notFoundResponse } from "#frontend/response.server";
 import { onlyApplication } from "#lib/host-guard";
 import { router } from "#routers/index";
 import { contract } from "@postplan/api";
+import { correlationId, requestMethod, routeTemplate } from "@postplan/store/telemetry";
 
 import type { ContextFactory } from "./context";
 
 export function createApiHandler(
   context: ContextFactory,
-  options: { compressResponse: boolean; enableEvlog: boolean },
+  options: { compressResponse: boolean; enableApiLogs: boolean },
 ) {
   const zodConverter = new ZodToJsonSchemaConverter();
   const openapiGenerator = new OpenAPIGenerator({
@@ -55,7 +56,6 @@ export function createApiHandler(
           "RateLimit-Reset",
         ],
       }),
-      ...(options.enableEvlog ? [new EvlogHandlerPlugin({ logAbort: true })] : []),
       new SmartCoercionHandlerPlugin({ converters: [zodConverter] }),
       new OpenAPIReferenceHandlerPlugin({
         spec: () =>
@@ -72,10 +72,26 @@ export function createApiHandler(
   });
   return function handleOpenAPIRequest(request: Request, peerIp: string | null = null) {
     return onlyApplication(request, async () => {
+      const start = performance.now();
       const { response } = await openapiHandler.handle(request, {
         prefix: "/api",
         context: context(request, peerIp, false),
       });
+      if (options.enableApiLogs) {
+        console.log(
+          JSON.stringify({
+            event: "api_request",
+            method: requestMethod(request.method),
+            route: routeTemplate(new URL(request.url).pathname),
+            status: response?.status ?? 404,
+            requestId: correlationId(
+              request.headers.get(config.requestIdHeader),
+              config.apiGateway,
+            ),
+            durationMs: Math.round(performance.now() - start),
+          }),
+        );
+      }
       return response ?? notFoundResponse();
     });
   };

@@ -25,7 +25,7 @@ export function createDrizzleStore(
     drafts: draftStore(db),
     initialize: impl.initialize.handler(async ({ input }) => {
       await db.get(sql`select 1`);
-      await seedAccounts(db, input.bootstrapKey);
+      await seedAccounts(db, input.bootstrapKey, false);
     }),
     health: impl.health.handler(async () => {
       await db.get(sql`select 1`);

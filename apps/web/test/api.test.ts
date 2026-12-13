@@ -102,6 +102,18 @@ test("oRPC and REST share draft ownership, versions, storage and session boundar
     assert.equal(detail.draft.description, null);
     assert.equal(detail.versions.length, 2);
     await owner.drafts.disable({ draftId });
+    const { body: saved } = await owner.drafts.upload({
+      draftId,
+      html: html.replace("Draft", "Revised"),
+    });
+    assert.equal(saved.title, "Renamed");
+    assert.equal(saved.disabled, true);
+    assert.ok(saved.expiresAt === null || (saved.expiresAt && saved.expiresAt > Date.now()));
+    assert.ok(saved.warnings.includes("Public access is disabled."));
+    assert.equal((await owner.drafts.list({ q: "Renamed" })).drafts[0]?.titleOverridden, true);
+    await owner.drafts.upload({ draftId, html: "<!doctype html><p>Titleless</p>" });
+    await owner.drafts.update({ draftId, useDocumentTitle: true });
+    assert.equal((await owner.drafts.list({ q: "Revised" })).drafts[0]?.title, "Revised");
     assert.equal((await fetch(upload.publicUrl)).status, 404);
     assert.equal((await fetch(`${base}/d/${draftId}/v/1/raw`)).status, 404);
     await owner.drafts.enable({ draftId });

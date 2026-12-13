@@ -5,7 +5,7 @@ import { and, desc, eq, isNull, max, sql } from "drizzle-orm";
 import { customAlphabet } from "nanoid";
 
 import { requireUploadAuth } from "@postplan/store";
-import type { UploadContext, UploadInput } from "@postplan/store";
+import type { DraftUpdates, UploadContext, UploadInput } from "@postplan/store";
 import type { DraftStatus } from "@postplan/store";
 import type { UrlContext } from "@postplan/store";
 import { validateHtml } from "@postplan/store/html-policy";
@@ -14,9 +14,18 @@ import { cleanText } from "@postplan/store/text";
 
 import { prepared, statement } from "./database";
 import type { Database } from "./database";
-import { drafts, draftVersions, uploadEvents } from "./schema";
+import { drafts, draftVersions, pendingUploads, uploadEvents } from "./schema";
 
 const newDraftId = customAlphabet("abcdefghijklmnopqrstuvwxyz0123456789", 12);
+
+const clock = sql`cast(unixepoch('subsec') * 1000 as integer)`;
+const available = (db: Database) =>
+  and(
+    isNull(drafts.deletedAt),
+    db.retentionDays === undefined
+      ? undefined
+      : sql`(${drafts.expiresAt} = 0 or ${drafts.expiresAt} > ${clock})`,
+  );
 
 const urls = (draftId: string, context: UrlContext) => ({
   publicUrl: getDraftPublicUrl({ draftId, ...context }),
@@ -31,6 +40,8 @@ const accountDraftsQuery = prepared((db) =>
       draft: {
         id: drafts.id,
         title: drafts.title,
+        titleOverridden: drafts.titleOverridden,
+        expiresAt: drafts.expiresAt,
         description: drafts.description,
         repoOrg: drafts.repoOrg,
         repoName: drafts.repoName,
@@ -47,7 +58,7 @@ const accountDraftsQuery = prepared((db) =>
     .where(
       and(
         eq(drafts.accountId, sql.placeholder("accountId")),
-        isNull(drafts.deletedAt),
+        available(db),
         sql`(${sql.placeholder("status")} <> 'published' or ${drafts.disabledAt} is null)`,
         sql`(${sql.placeholder("status")} <> 'disabled' or ${drafts.disabledAt} is not null)`,
         sql`(${sql.placeholder("q")} = '' or instr(lower(${drafts.title} || ' ' || coalesce(${drafts.description}, '') || ' ' || coalesce(${drafts.repoName}, '')), lower(${sql.placeholder("q")})) > 0)`,
@@ -84,6 +95,8 @@ export async function listAccountDrafts(
     drafts: rows.slice(0, input.limit).map(({ draft, latest, count: versions }) => ({
       draftId: draft.id,
       title: draft.title,
+      titleOverridden: draft.titleOverridden,
+      expiresAt: draft.expiresAt || null,
       description: draft.description,
       repoOrg: draft.repoOrg,
       repoName: draft.repoName,
@@ -107,7 +120,7 @@ const accountTotalsQuery = prepared((db) =>
       versions: sql<number>`coalesce(sum(${versionCount}), 0)`,
     })
     .from(drafts)
-    .where(and(eq(drafts.accountId, sql.placeholder("accountId")), isNull(drafts.deletedAt)))
+    .where(and(eq(drafts.accountId, sql.placeholder("accountId")), available(db)))
     .prepare(),
 );
 
@@ -129,7 +142,7 @@ const ownedDraftQuery = prepared((db) =>
       and(
         eq(drafts.id, sql.placeholder("draftId")),
         eq(drafts.accountId, sql.placeholder("accountId")),
-        isNull(drafts.deletedAt),
+        available(db),
       ),
     )
     .limit(1)
@@ -168,6 +181,8 @@ export async function getAccountDraftWithVersions(
     draft: {
       draftId,
       title: draft.title,
+      titleOverridden: draft.titleOverridden,
+      expiresAt: draft.expiresAt || null,
       description: draft.description,
       disabled: Boolean(draft.disabledAt),
       ...urls(draftId, context),
@@ -194,11 +209,7 @@ const publicVersionQuery = (version: "current" | "numbered") =>
         ),
       )
       .where(
-        and(
-          eq(drafts.id, sql.placeholder("draftId")),
-          isNull(drafts.deletedAt),
-          isNull(drafts.disabledAt),
-        ),
+        and(eq(drafts.id, sql.placeholder("draftId")), available(db), isNull(drafts.disabledAt)),
       )
       .limit(1)
       .prepare(),
@@ -222,17 +233,28 @@ export async function updateOwnedDraft(
   db: Database,
   accountId: string,
   draftId: string,
-  values: Partial<
-    Pick<
-      typeof drafts.$inferInsert,
-      "title" | "description" | "disabledAt" | "disabledReason" | "deletedAt"
-    >
-  >,
+  values: DraftUpdates,
 ) {
+  const { useDocumentTitle, title, ...changes } = values;
   const [draft] = await db
     .update(drafts)
-    .set({ ...values, updatedAt: new Date() })
-    .where(and(eq(drafts.id, draftId), eq(drafts.accountId, accountId), isNull(drafts.deletedAt)))
+    .set({
+      ...changes,
+      ...(useDocumentTitle
+        ? {
+            title: sql`coalesce(${drafts.documentTitle}, ${drafts.title})`,
+            titleOverridden: false,
+          }
+        : title !== undefined
+          ? {
+              title,
+              documentTitle: sql`coalesce(${drafts.documentTitle}, ${drafts.title})`,
+              titleOverridden: true,
+            }
+          : {}),
+      updatedAt: new Date(),
+    })
+    .where(and(eq(drafts.id, draftId), eq(drafts.accountId, accountId), available(db)))
     .returning({ id: drafts.id });
   if (!draft) {
     throw new ORPCError("NOT_FOUND", { message: "Draft not found." });
@@ -248,26 +270,11 @@ const ownedDraftIdQuery = prepared((db) =>
       and(
         eq(drafts.id, sql.placeholder("draftId")),
         eq(drafts.accountId, sql.placeholder("accountId")),
-        isNull(drafts.deletedAt),
+        available(db),
       ),
     )
     .prepare(),
 );
-const versionNumberQuery = prepared((db) =>
-  db
-    .select({ versionNumber: draftVersions.versionNumber })
-    .from(draftVersions)
-    .where(eq(draftVersions.id, sql.placeholder("versionId")))
-    .prepare(),
-);
-const draftTitleQuery = prepared((db) =>
-  db
-    .select({ title: drafts.title })
-    .from(drafts)
-    .where(eq(drafts.id, sql.placeholder("draftId")))
-    .prepare(),
-);
-
 export async function uploadDraft(db: Database, ctx: UploadContext, input: UploadInput) {
   const auth = requireUploadAuth(ctx.apiKey);
   const validation = validateHtml(input.html, { maxBytes: ctx.maxHtmlBytes });
@@ -283,13 +290,12 @@ export async function uploadDraft(db: Database, ctx: UploadContext, input: Uploa
   const versionId = randomUUID();
   const objectKey = `drafts/${draftId}/versions/${versionId}.html`;
   // External object storage completes before the atomic metadata write.
+  // A failed or uncertain PUT leaves a bounded publication lease for reconciliation.
+  await db.insert(pendingUploads).values({ objectKey, leaseUntil: sql`${clock} + 300000` });
   await ctx.putHtml(objectKey, html);
-  const owned = and(
-    eq(drafts.id, draftId),
-    eq(drafts.accountId, auth.accountId),
-    isNull(drafts.deletedAt),
-  );
-  const title = validation.title || input.filename || "Untitled Draft";
+  const owned = and(eq(drafts.id, draftId), eq(drafts.accountId, auth.accountId), available(db));
+  const title = validation.title || cleanText(input.filename) || "Untitled Draft";
+  const days = db.retentionDays ?? 0;
   const statements = [];
   if (!input.draftId) {
     statements.push(
@@ -298,6 +304,8 @@ export async function uploadDraft(db: Database, ctx: UploadContext, input: Uploa
           id: draftId,
           accountId: auth.accountId,
           title,
+          documentTitle: title,
+          expiresAt: 0,
           description: cleanText(input.description, 1000),
           repoOrg: cleanText(metadata.repoOrg),
           repoName: cleanText(metadata.repoName),
@@ -306,18 +314,37 @@ export async function uploadDraft(db: Database, ctx: UploadContext, input: Uploa
       ),
     );
   }
+  statements.push(
+    statement(
+      db
+        .update(drafts)
+        .set({
+          currentVersionId: versionId,
+          title: sql`case when ${drafts.titleOverridden} then ${drafts.title} else coalesce(${validation.title}, ${drafts.title}) end`,
+          documentTitle: sql`coalesce(${validation.title}, ${drafts.documentTitle}, ${drafts.title})`,
+          updatedAt: clock,
+          expiresAt: days ? sql`${clock} + ${days * 86_400_000}` : 0,
+          description: sql`coalesce(${cleanText(input.description, 1000)}, ${drafts.description})`,
+          repoOrg: sql`coalesce(${cleanText(metadata.repoOrg)}, ${drafts.repoOrg})`,
+          repoName: sql`coalesce(${cleanText(metadata.repoName)}, ${drafts.repoName})`,
+          repoHost: sql`coalesce(${cleanText(metadata.repoHost)}, ${drafts.repoHost})`,
+        })
+        .where(owned),
+    ),
+  );
   // A missing owner/deleted draft produces NULL, violating NOT NULL and rolling
   // back the whole batch. Version allocation happens inside the same transaction.
   statements.push(
     statement(
       db.insert(draftVersions).values({
         id: versionId,
-        draftId: sql`(${db.select({ id: drafts.id }).from(drafts).where(owned)})`,
+        draftId: sql`(select id from drafts where id = ${draftId} and current_version_id = ${versionId})`,
+        createdAt: sql`(select updated_at from drafts where id = ${draftId})`,
         versionNumber: sql`coalesce((${db
           .select({ n: max(draftVersions.versionNumber) })
           .from(draftVersions)
           .where(eq(draftVersions.draftId, draftId))}), 0) + 1`,
-        objectKey,
+        objectKey: sql`(select object_key from pending_uploads where object_key = ${objectKey} and lease_until > ${clock})`,
         contentHash: createHash("sha256").update(html).digest("hex"),
         fileSize: Buffer.byteLength(html, "utf8"),
         createdByApiKeyId: auth.id,
@@ -339,22 +366,6 @@ export async function uploadDraft(db: Database, ctx: UploadContext, input: Uploa
   );
   statements.push(
     statement(
-      db
-        .update(drafts)
-        .set({
-          currentVersionId: versionId,
-          title: validation.title || sql`coalesce(nullif(${drafts.title}, ''), ${title})`,
-          updatedAt: new Date(),
-          description: sql`coalesce(${cleanText(input.description, 1000)}, ${drafts.description})`,
-          repoOrg: sql`coalesce(${cleanText(metadata.repoOrg)}, ${drafts.repoOrg})`,
-          repoName: sql`coalesce(${cleanText(metadata.repoName)}, ${drafts.repoName})`,
-          repoHost: sql`coalesce(${cleanText(metadata.repoHost)}, ${drafts.repoHost})`,
-        })
-        .where(owned),
-    ),
-  );
-  statements.push(
-    statement(
       db.insert(uploadEvents).values({
         id: randomUUID(),
         draftId,
@@ -367,8 +378,18 @@ export async function uploadDraft(db: Database, ctx: UploadContext, input: Uploa
       }),
     ),
   );
+  statements.push(
+    statement(db.delete(pendingUploads).where(eq(pendingUploads.objectKey, objectKey))),
+  );
+  let receipt;
   try {
-    await db.atomic(statements);
+    receipt = await db.atomic(
+      statements,
+      statement(sql`
+      select v.version_number, d.title, d.disabled_at, d.expires_at
+      from draft_versions v join drafts d on d.id = v.draft_id where v.id = ${versionId}
+    `),
+    );
   } catch (error) {
     if (
       input.draftId &&
@@ -378,19 +399,23 @@ export async function uploadDraft(db: Database, ctx: UploadContext, input: Uploa
     }
     throw error;
   }
-  const version = await versionNumberQuery(db).get({ versionId });
-  const draft = await draftTitleQuery(db).get({ draftId });
-  if (!version || !draft) {
+  if (!receipt || typeof receipt.title !== "string" || typeof receipt.version_number !== "number") {
     throw new Error("Draft missing after atomic upload");
   }
+  const disabled = receipt.disabled_at != null;
   return {
     ok: true as const,
     draftId,
     versionId,
-    versionNumber: version.versionNumber,
-    title: validation.title || draft.title,
+    versionNumber: receipt.version_number,
+    title: receipt.title,
+    disabled,
+    expiresAt:
+      typeof receipt.expires_at === "number" && receipt.expires_at > 0 ? receipt.expires_at : null,
     requestId: ctx.requestId,
     ...urls(draftId, ctx),
-    warnings: validation.warnings,
+    warnings: disabled
+      ? [...validation.warnings, "Public access is disabled."]
+      : validation.warnings,
   };
 }

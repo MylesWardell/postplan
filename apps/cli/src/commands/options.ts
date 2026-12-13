@@ -5,5 +5,8 @@ export interface ApiUrlOptions {
 }
 
 export function apiUrlOption(): Option {
-  return new Option("--api-url <url>", "Override the default Postplan API base URL");
+  return new Option(
+    "--api-url <origin>",
+    "Choose the Postplan application origin (or set POSTPLAN_API_URL)",
+  );
 }

@@ -58,7 +58,8 @@ function formatDraft(draft: AccountDraft): string {
   return [
     draft.title || "Untitled Draft",
     `  ${summary}`,
-    `  ${draft.publicUrl}`,
+    `  Draft ID: ${draft.draftId}`,
+    ...(draft.disabled ? [] : [`  ${draft.publicUrl}`]),
     ...(draft.description ? [`  ${draft.description}`] : []),
     "",
   ].join("\n");

@@ -4,10 +4,12 @@ import path from "node:path";
 import { isDefinedError, safe } from "@orpc/client";
 import type { Command } from "commander";
 
-import { createApiClient } from "../api";
+import { uploadOutput } from "@postplan/api";
+
+import { createApiClient, currentAccount } from "../api";
 import { CliError } from "../errors";
 import { collectCiMetadata, collectGitMetadata, sha256 } from "../metadata";
-import { findDraft, readAuth, saveDraft } from "../state";
+import { draftBinding, readAuth } from "../state";
 import { VERSION } from "../version";
 import { apiUrlOption, type ApiUrlOptions } from "./options";
 
@@ -30,17 +32,23 @@ export function registerUploadCommand(program: Command): void {
 }
 
 async function upload(file: string, options: UploadOptions): Promise<void> {
+  if (options.draft !== undefined && (options.new || !options.draft.trim())) {
+    throw new CliError("Choose either --draft <id> or --new.");
+  }
   const resolvedFile = path.resolve(file);
   if (!fs.existsSync(resolvedFile)) {
     throw new CliError(`File does not exist: ${resolvedFile}`);
   }
 
   const connection = readAuth(options.apiUrl);
+  const client = createApiClient(connection);
+  const { accountId } = await currentAccount(client);
+  const binding = draftBinding(connection.apiUrl, accountId, resolvedFile);
+  const draftId = options.new ? undefined : (options.draft ?? binding.find());
   const html = fs.readFileSync(resolvedFile, "utf8");
-  const draftId = options.new ? undefined : options.draft || findDraft(resolvedFile)?.draftId;
 
   const [error, result] = await safe(
-    createApiClient(connection).drafts.upload({
+    client.drafts.upload({
       html,
       filename: path.basename(resolvedFile),
       draftId,
@@ -59,24 +67,52 @@ async function upload(file: string, options: UploadOptions): Promise<void> {
       const details = error.data.errors.map((message) => `- ${message}`);
       throw new CliError([error.message, ...details].join("\n"));
     }
-    throw error;
+    if (isDefinedError(error) && error.code === "NOT_FOUND") {
+      throw new CliError(
+        `${error.message} Check postplan list or use --new to create a separate draft.`,
+      );
+    }
+    if (isDefinedError(error) && error.code !== "INTERNAL_SERVER_ERROR") {
+      throw error;
+    }
+    throw uncertainUpload(error instanceof Error ? error.message : "Request failed.");
   }
 
-  const { body } = result;
-  saveDraft(resolvedFile, {
-    draftId: body.draftId,
-    publicUrl: body.publicUrl,
-    rawUrl: body.rawUrl,
-    latestVersionNumber: body.versionNumber,
-    updatedAt: new Date().toISOString(),
-  });
-
-  console.log(draftId ? "Updated draft" : "Uploaded draft");
-  console.log(`URL: ${body.publicUrl}`);
-  console.log(`Raw HTML: ${body.rawUrl}`);
+  const receipt = uploadOutput.safeParse(result);
+  if (!receipt.success || !receipt.data.body.draftId.trim()) {
+    throw uncertainUpload("Invalid upload receipt.");
+  }
+  const { body } = receipt.data;
+  const disabledWarning = "Public access is disabled.";
+  const disabled = body.disabled ?? body.warnings.includes(disabledWarning);
+  console.log(`Saved v${body.versionNumber}.${disabled ? ` ${disabledWarning}` : ""}`);
   console.log(`Draft ID: ${body.draftId}`);
-  console.log(`Version: ${body.versionNumber}`);
-  for (const warning of body.warnings) {
-    console.warn(`Warning: ${warning}`);
+  if (typeof body.expiresAt === "number") {
+    console.log(`Expires: ${new Date(body.expiresAt).toJSON() ?? "unknown"}`);
   }
+  if (!disabled) {
+    console.log(`URL: ${body.publicUrl}`);
+    console.log(`Raw HTML: ${body.rawUrl}`);
+    console.log(`Version: ${body.versionNumber}`);
+    console.log(`Version URL: ${body.rawUrl.replace(/\/raw$/, "")}/v/${body.versionNumber}/raw`);
+  }
+
+  for (const warning of body.warnings) {
+    if (!disabled || warning !== disabledWarning) {
+      console.warn(`Warning: ${warning}`);
+    }
+  }
+  try {
+    binding.save(body.draftId);
+  } catch {
+    throw new CliError(
+      `Upload succeeded, but the local mapping was not saved. Check ~/.postplan permissions. Do not retry. For the next revision, use --draft ${body.draftId}.`,
+    );
+  }
+}
+
+function uncertainUpload(message: string): CliError {
+  return new CliError(
+    `${message} Upload outcome unknown. Check postplan list before retrying. Use --draft <id> for the next revision.`,
+  );
 }
