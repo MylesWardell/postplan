@@ -47,7 +47,12 @@ export function requestMethod(method: string): string {
   return /^(GET|HEAD|POST|OPTIONS|PATCH|PUT|DELETE)$/.test(method) ? method : "_OTHER";
 }
 
-export function correlationId(value: unknown): string | undefined {
+export function correlationId(value: unknown, fromApiGateway = false): string | undefined {
+  // The Lambda adapter replaces the incoming request ID with the invocation ID.
+  // Keep opaque gateway IDs out of the allowlist for ordinary client headers.
+  if (fromApiGateway && typeof value === "string" && /^[a-z0-9_-]{1,128}={0,2}$/i.test(value)) {
+    return value;
+  }
   return typeof value === "string" &&
     /^(?:[0-9a-f]{16}(?:-[A-Z]{3})?|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(value)
     ? value

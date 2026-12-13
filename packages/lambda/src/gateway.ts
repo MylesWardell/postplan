@@ -37,8 +37,10 @@ export function gatewayRequest(
   headers.delete("x-forwarded-for");
   headers.delete("x-forwarded-host");
   headers.delete("x-forwarded-proto");
+  // Only the adapter's invocation context may supply a gateway correlation ID.
+  headers.delete(config.requestIdHeader);
   headers.set("host", host);
-  if (context.requestId) {
+  if (typeof context.requestId === "string" && context.requestId) {
     headers.set(config.requestIdHeader, context.requestId);
   }
   return {

@@ -84,7 +84,10 @@ export function createApiHandler(
             method: requestMethod(request.method),
             route: routeTemplate(new URL(request.url).pathname),
             status: response?.status ?? 404,
-            requestId: correlationId(request.headers.get(config.requestIdHeader)),
+            requestId: correlationId(
+              request.headers.get(config.requestIdHeader),
+              config.apiGateway,
+            ),
             durationMs: Math.round(performance.now() - start),
           }),
         );

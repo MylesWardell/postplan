@@ -112,6 +112,28 @@ test("isolated restore verifies hashes, reader visibility and a missing object",
       },
     );
     expect(response.headers.get("x-request-id")).toBe(requestId);
+    const original = { ...config };
+    try {
+      config.apiGateway = true;
+      config.requestIdHeader = "x-proxy-request-id";
+      config.publicBaseUrl = "https://plans.example.com";
+      for (const id of ["gateway-id", undefined]) {
+        const gateway = await fetch(server.url.origin + "/api/me", {
+          headers: {
+            "x-proxy-request-id": "private-marker",
+            "x-amzn-request-context": JSON.stringify({
+              domainName: "plans.example.com",
+              requestId: id,
+              http: { sourceIp: "192.0.2.1" },
+            }),
+          },
+        });
+        expect(gateway.headers.get("x-request-id")).toBe(id ?? null);
+      }
+    } finally {
+      Object.assign(config, original);
+    }
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"requestId":"gateway-id"'));
     const sample = JSON.stringify(logs.map((log) => log.mock.calls));
     expect(sample).toContain(requestId);
     expect(sample).toContain("/api/drafts/:id");
