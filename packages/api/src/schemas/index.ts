@@ -12,6 +12,8 @@ export const uploadSuccess = z.object({
   versionId: z.string(),
   versionNumber: z.number(),
   title: z.string(),
+  disabled: z.boolean().optional(),
+  expiresAt: z.number().nullable().optional(),
   requestId: nullableText,
   publicUrl: z.string(),
   rawUrl: z.string(),
@@ -26,6 +28,8 @@ export const draftSummary = z.object({
   publicUrl: z.string(),
   rawUrl: z.string(),
   disabled: z.boolean(),
+  expiresAt: z.number().nullable().optional(),
+  titleOverridden: z.boolean().optional(),
 });
 export const accountDraft = draftSummary.extend({
   repoOrg: nullableText,
@@ -89,10 +93,15 @@ export const draftTotals = z.object({
   published: z.number(),
   versions: z.number(),
 });
-export const updateDraftInput = draftId.extend({
-  title: z.string().trim().min(1).max(255).optional(),
-  description: z.string().trim().max(1000).nullable().optional(),
-});
+export const updateDraftInput = draftId
+  .extend({
+    title: z.string().trim().min(1).max(255).optional(),
+    useDocumentTitle: z.boolean().optional(),
+    description: z.string().trim().max(1000).nullable().optional(),
+  })
+  .refine((value) => !value.useDocumentTitle || value.title === undefined, {
+    message: "Choose a custom title or the document title.",
+  });
 export const disableDraftInput = draftId.extend({ reason: z.string().max(255).optional() });
 export const uploadInput = z.object({
   html: z.unknown().optional(),

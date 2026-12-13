@@ -3,9 +3,9 @@ import readline from "node:readline/promises";
 
 import type { Command } from "commander";
 
-import { createApiClient } from "../api";
+import { createApiClient, currentAccount } from "../api";
 import { CliError } from "../errors";
-import { readAuth, saveCredentials } from "../state";
+import { loginOrigin, saveCredentials } from "../state";
 import { apiUrlOption, type ApiUrlOptions } from "./options";
 
 export function registerAuthCommand(program: Command): void {
@@ -13,12 +13,16 @@ export function registerAuthCommand(program: Command): void {
 
   auth
     .command("set")
-    .description("Save an API key without verifying it.")
+    .description("Save an API key for an explicit origin without verifying it. Prefer auth login.")
     .argument("<api-key>", "Postplan API key")
     .addOption(apiUrlOption())
     .action((apiKey: string, options: ApiUrlOptions) => {
-      saveCredentials(apiKey, options.apiUrl);
-      console.log("Postplan credentials saved.");
+      const apiUrl = loginOrigin(options.apiUrl);
+      if (!apiKey.trim()) {
+        throw new CliError("Missing API key. Nothing saved.");
+      }
+      saveCredentials({ apiKey: apiKey.trim(), apiUrl });
+      console.log(`Postplan credentials saved for ${apiUrl}. Check with postplan whoami.`);
     });
 
   auth
@@ -26,7 +30,7 @@ export function registerAuthCommand(program: Command): void {
     .description("Log in by pasting an API key from the browser. Works over SSH.")
     .addOption(apiUrlOption())
     .action(async (options: ApiUrlOptions) => {
-      const { apiUrl } = readAuth(options.apiUrl, { requireApiKey: false });
+      const apiUrl = loginOrigin(options.apiUrl);
 
       console.log("Open this in your browser (any device):\n");
       console.log(`  ${apiUrl}/cli/auth\n`);
@@ -37,22 +41,22 @@ export function registerAuthCommand(program: Command): void {
         throw new CliError("No key entered. Nothing saved.");
       }
 
-      const account = await createApiClient({ apiUrl, apiKey }).account.me();
+      const account = await currentAccount(createApiClient({ apiUrl, apiKey }));
 
-      saveCredentials(apiKey, options.apiUrl);
-      console.log(`\nLogged in as ${account.accountName} (key: ${account.apiKeyName}).`);
+      saveCredentials({ apiUrl, apiKey });
+      console.log(
+        `\nLogged in to ${apiUrl} as ${account.accountName} (key: ${account.apiKeyName}).`,
+      );
     });
 }
 
 async function promptApiKey(): Promise<string> {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  console.log("Paste your API key:");
+  const rl = readline.createInterface({ input: process.stdin, terminal: process.stdin.isTTY });
   try {
     // rl.question never resolves if stdin closes (EOF/ctrl-d) — race the close
     // event so that path resolves to an empty key instead of exiting 0 silently.
-    const answer = await Promise.race([
-      rl.question("Paste your API key: "),
-      once(rl, "close").then(() => ""),
-    ]);
+    const answer = await Promise.race([rl.question(""), once(rl, "close").then(() => "")]);
     return answer.trim();
   } finally {
     rl.close();

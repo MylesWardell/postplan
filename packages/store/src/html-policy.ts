@@ -70,8 +70,8 @@ export function validateHtml(
   let document: TreeNode;
   try {
     // scriptingEnabled: false so <noscript> children parse as real elements:
-    // the hosted viewer renders drafts in an iframe without allow-scripts
-    // unless consented, and the policy must see what that frame shows.
+    // the hosted document blocks scripts through CSP, so the policy must
+    // inspect markup browsers display when scripting is disabled.
     document = parse5.parse(html, { scriptingEnabled: false });
   } catch {
     errors.push("HTML document could not be parsed.");
@@ -178,7 +178,9 @@ export function validateHtml(
   }
 
   if (!title) {
-    warnings.push("No <title> found; Postplan will use a generic title.");
+    warnings.push(
+      "No <title> found. Postplan keeps the previous title or uses a filename or default for new drafts.",
+    );
   }
 
   return {

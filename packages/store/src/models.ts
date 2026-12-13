@@ -66,6 +66,7 @@ export const identityAccount = z.object({
 });
 export const draftUpdates = draft
   .pick({ title: true, description: true, disabledAt: true, disabledReason: true, deletedAt: true })
+  .extend({ useDocumentTitle: z.boolean() })
   .partial();
 export const urlContext = z.object({
   publicBaseUrl: z.string().optional(),

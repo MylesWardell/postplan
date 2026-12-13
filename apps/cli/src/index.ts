@@ -22,5 +22,5 @@ registerListCommand(program);
 try {
   await program.parseAsync(process.argv);
 } catch (error) {
-  process.exit(reportError(error));
+  process.exitCode = reportError(error);
 }

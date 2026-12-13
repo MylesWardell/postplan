@@ -3,13 +3,14 @@ import { RequestCompressionLinkPlugin } from "@orpc/client/plugins";
 import { RequestValidationLinkPlugin } from "@orpc/contract/plugins";
 import { OpenAPILink } from "@orpc/openapi/fetch";
 
-import { contract, type ApiClient } from "@postplan/api";
+import { account, contract, type ApiClient } from "@postplan/api";
 
+import { CliError } from "./errors";
 import { VERSION } from "./version";
 
 export interface ApiConnection {
   apiUrl: string;
-  apiKey?: string | undefined;
+  apiKey: string;
 }
 
 /**
@@ -20,12 +21,22 @@ export function createApiClient({ apiUrl, apiKey }: ApiConnection): ApiClient {
   const link = new OpenAPILink(contract, {
     origin: apiUrl,
     url: "/api",
+    // A 307 or 308 could otherwise forward the HTML and Git metadata to another origin.
+    fetch: (url, init) => fetch(url, { ...init, redirect: "error" }),
     headers: {
       "User-Agent": `postplan/${VERSION}`,
-      ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+      authorization: `Bearer ${apiKey}`,
     },
     plugins: [new RequestValidationLinkPlugin(contract), new RequestCompressionLinkPlugin()],
   });
 
   return createORPCClient(link);
+}
+
+export async function currentAccount(client: ApiClient) {
+  const result = account.safeParse(await client.account.me());
+  if (!result.success || !result.data.accountId.trim()) {
+    throw new CliError("Could not verify the Postplan account. Check the selected API origin.");
+  }
+  return result.data;
 }
