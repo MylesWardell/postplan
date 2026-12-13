@@ -29,6 +29,10 @@ export const drafts = sqliteTable(
       .notNull()
       .references(() => accounts.id),
     title: text().notNull(),
+    documentTitle: text(),
+    titleOverridden: integer({ mode: "boolean" }).notNull().default(false),
+    // D1 legacy rows stay unavailable until backfill. Zero means permanent.
+    expiresAt: integer(),
     description: text(),
     currentVersionId: text(),
     repoOrg: text(),
@@ -40,8 +44,15 @@ export const drafts = sqliteTable(
     disabledAt: time(),
     disabledReason: text(),
   },
-  (table) => [index("drafts_account_id_idx").on(table.accountId)],
+  (table) => [
+    index("drafts_account_id_idx").on(table.accountId),
+    index("drafts_expires_at_idx").on(table.expiresAt),
+  ],
 );
+export const pendingUploads = sqliteTable("pending_uploads", {
+  objectKey: text().primaryKey(),
+  leaseUntil: integer().notNull(),
+});
 export const draftVersions = sqliteTable(
   "draft_versions",
   {
@@ -74,6 +85,7 @@ export const draftVersions = sqliteTable(
   (table) => [
     unique("draft_versions_draft_id_version_number_key").on(table.draftId, table.versionNumber),
     index("draft_versions_draft_id_idx").on(table.draftId),
+    index("draft_versions_object_key_idx").on(table.objectKey),
   ],
 );
 export const uploadEvents = sqliteTable(

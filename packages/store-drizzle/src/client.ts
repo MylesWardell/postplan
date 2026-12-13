@@ -16,12 +16,20 @@ export function createDatabase(filename = process.env.DATABASE_PATH || "data/pos
   const db = drizzle(client, { schema, casing: "snake_case" });
   return {
     db: Object.assign(db, {
-      async atomic(statements: Query[]) {
-        client
+      async atomic(statements: Query[], select?: Query) {
+        return client
           .transaction(() => {
             for (const statement of statements) {
               client.query(statement.sql).run(...(statement.params as SQLQueryBindings[]));
             }
+            if (select) {
+              return (
+                client
+                  .query<Record<string, unknown>, SQLQueryBindings[]>(select.sql)
+                  .get(...(select.params as SQLQueryBindings[])) ?? undefined
+              );
+            }
+            return undefined;
           })
           .immediate();
       },

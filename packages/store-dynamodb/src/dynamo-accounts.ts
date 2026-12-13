@@ -54,6 +54,9 @@ export async function seedDynamoAccounts(db: DynamoDatabase, bootstrapKey?: stri
     await optimistic(async () => {
       const existing = await db.get<DynamoApiKey>(db.tables.identity, keyAddress("key_bootstrap"));
       const keyHash = hash(bootstrapKey);
+      if (existing?.keyHash === keyHash) {
+        return;
+      }
       const key = {
         ...keyAddress("key_bootstrap"),
         id: "key_bootstrap",
@@ -61,7 +64,7 @@ export async function seedDynamoAccounts(db: DynamoDatabase, bootstrapKey?: stri
         name: "Bootstrap API Key",
         keyHash,
         createdAt: existing?.createdAt ?? new Date(db.now()),
-        lastUsedAt: existing?.lastUsedAt ?? null,
+        lastUsedAt: null,
         revokedAt: null,
       };
       await db.transact([
@@ -81,7 +84,7 @@ export async function seedDynamoAccounts(db: DynamoDatabase, bootstrapKey?: stri
             ExpressionAttributeValues: { ":id": key.id },
           },
         },
-        ...(existing && existing.keyHash !== keyHash
+        ...(existing
           ? [{ Delete: { TableName: db.tables.identity, Key: tokenAddress(existing.keyHash) } }]
           : []),
       ]);
