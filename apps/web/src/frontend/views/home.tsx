@@ -25,7 +25,7 @@ export function HomePage({ session }: { session: Session | null }) {
         </div>
         <div class="hero-terminal">
           <code>$ postplan upload ./plan.html</code>
-          <p>One file. One command. Ready to share.</p>
+          <p>Connect your CLI to this server before your first upload.</p>
         </div>
       </section>
       <div class="stats">

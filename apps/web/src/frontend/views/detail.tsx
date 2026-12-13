@@ -39,7 +39,20 @@ export function DetailPage({
             <form method="post" action={`${path}/update`}>
               <div class="field">
                 <label for="title">Title</label>
-                <input id="title" name="title" required maxLength={255} value={draft.title} />
+                <input type="hidden" name="originalTitle" value={draft.title} />
+                <input
+                  id="title"
+                  name="title"
+                  required
+                  maxLength={255}
+                  value={draft.title}
+                  aria-describedby="title-help"
+                />
+                <span class="muted" id="title-help">
+                  {draft.titleOverridden
+                    ? "Your custom title stays in place when you upload new versions."
+                    : "New versions use the HTML title. Edit here to keep a custom title."}
+                </span>
               </div>
               <div class="field">
                 <label for="description">Description</label>
@@ -49,6 +62,11 @@ export function DetailPage({
               </div>
               <button>Save changes</button>
             </form>
+            {draft.titleOverridden && (
+              <form method="post" action={`${path}/document-title`}>
+                <button class="secondary">Use document title</button>
+              </form>
+            )}
           </section>
           <section class="panel">
             <div class="panel-head">
@@ -68,12 +86,16 @@ export function DetailPage({
                   {versions.map((version) => (
                     <tr key={version.id}>
                       <td>
-                        <a
-                          class="draft-title"
-                          href={`${draft.rawUrl.replace(/\/raw$/, "")}/v/${version.versionNumber}/raw`}
-                        >
-                          v{version.versionNumber} ↗
-                        </a>
+                        {draft.disabled ? (
+                          <strong>v{version.versionNumber}</strong>
+                        ) : (
+                          <a
+                            class="draft-title"
+                            href={`${draft.rawUrl.replace(/\/raw$/, "")}/v/${version.versionNumber}/raw`}
+                          >
+                            v{version.versionNumber} ↗
+                          </a>
+                        )}
                         <span class="repo">{(version.fileSize / 1024).toFixed(1)} KB</span>
                       </td>
                       <td>
@@ -101,6 +123,16 @@ export function DetailPage({
                 ? "This draft and its versions are unavailable to visitors."
                 : "Anyone with the link can view this draft and its versions."}
             </p>
+            {draft.expiresAt && draft.expiresAt <= 8.64e15 ? (
+              <p>
+                All versions expire on{" "}
+                {new Date(draft.expiresAt)
+                  .toISOString()
+                  .replace("T", " ")
+                  .replace(/\.\d+Z$/, " UTC")}
+                . Upload again before then to keep this link.
+              </p>
+            ) : null}
             <form method="post" action={`${path}/${draft.disabled ? "enable" : "disable"}`}>
               <button class="secondary">
                 {draft.disabled ? "Enable public access" : "Disable public access"}
@@ -109,7 +141,11 @@ export function DetailPage({
           </section>
           <section class="panel pad">
             <h2>Keep iterating</h2>
-            <p class="muted">Publish a new version to the same link.</p>
+            <p class="muted">
+              {draft.disabled
+                ? "Uploading a version keeps public access disabled."
+                : "Publish a new version to the same link."}
+            </p>
             <code>postplan upload ./plan.html --draft {draft.draftId}</code>
             <details>
               <summary>Delete this draft</summary>

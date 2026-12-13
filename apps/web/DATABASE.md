@@ -16,7 +16,7 @@ The DynamoDB stores use conditional transactions for account identities, API key
 
 After building, run `bun apps/web/dist/src/db/bootstrap.js` with the table configuration and optional bootstrap secret to seed accounts. `POSTPLAN_SESSION_SECRET_PARAMETER_ARN` and `POSTPLAN_BOOTSTRAP_SECRET_PARAMETER_ARN` load SecureString values from SSM before startup. Normal Lambda cold starts do not seed or rotate keys.
 
-`PLAN_RETENTION_DAYS` defaults to **90**; a positive whole number changes the window and **0 disables automatic expiry**. Retention applies to the entire plan, measured from its last successful upload. Reads and mutations reject expired plans immediately. Changing retention affects existing active plans; it cannot restore plans already claimed for deletion. SQLite does not implement this retention policy.
+DynamoDB stores the deadline in epoch milliseconds at each upload. `PLAN_RETENTION_DAYS` defaults to 90. Zero disables expiry for future uploads only. Existing installations must [preview and backfill](../../packages/store-dynamodb/README.md) before cutover. Standalone SQLite has no expiry. See [publication and upgrade steps](../../docs/publication.md).
 
 The daily cleanup Lambda claims expired plans conditionally, waits 24 hours for in-flight work, deletes their S3 objects and all child records, then assigns a seven-day native DynamoDB TTL to the tombstone. Failed deletion remains retryable. Upload intents fence publication and let cleanup remove abandoned uploads. Cleanup also runs with retention disabled to finish claimed deletions and remove abandoned uploads. Active plans, versions, accounts, and API keys never receive native TTL. Rate-limit counters have separate housekeeping TTLs; enforcement does not depend on timely TTL deletion.
 
@@ -37,9 +37,9 @@ bun run db:generate
 bun run db:migrate
 ```
 
-Generation writes SQL and snapshots without opening a database. Migration loads the root `.env` and applies pending SQL to SQLite. Run one migration process with the app stopped, then start the release. Startup seeds accounts and keys but does not change the schema. Keep applied migrations immutable.
+Generation writes SQL and snapshots without opening a database. Migration loads the root `.env` and applies pending SQL to SQLite. Run one migration process with the app stopped, then start the release. Startup can create a missing bootstrap key. It preserves existing keys and the schema. Keep applied migrations immutable.
 
-Connections enable WAL, foreign keys and a five-second busy timeout. Transactions are synchronous: storage I/O finishes first, then an immediate transaction allocates the version and records all rows atomically. A failed transaction can leave an unreferenced storage object. Run a single server process with the database on persistent local disk.
+Connections enable WAL, foreign keys and a five-second busy timeout. Each upload creates a pending write before storage I/O. An immediate transaction checks its five-minute lease, allocates the version, publishes it and clears the pending write. A failed transaction can leave an unreferenced storage object. Run a single server process with the database on persistent local disk.
 
 This is a fresh SQLite baseline, not an in-place upgrade of PostgreSQL. Existing installations need a separate export/import: preserve IDs, key hashes and object keys; convert dates to epoch milliseconds, booleans to integers and JSON to text; verify row counts, relationships and content hashes before switching. No existing database has been converted or modified.
 

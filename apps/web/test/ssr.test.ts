@@ -100,8 +100,11 @@ test("SSR dashboard forms preserve ownership, escape content, and manage drafts 
       >;
     };
     assert.ok(spec.paths["/drafts/{draftId}"]?.patch);
-    assert.ok(spec.paths["/uploads"]?.post?.responses["201"]);
-    assert.ok(spec.paths["/uploads"]?.post?.responses["422"]);
+    const operation = spec.paths["/uploads"]?.post;
+    assert.deepEqual(operation?.security, [{ bearerAuth: [] }]);
+    for (const status of [200, 201, 400, 401, 404, 413, 415, 422, 429, 500]) {
+      assert.ok(operation?.responses[status], `Missing upload response ${status}`);
+    }
     assert.ok(spec.paths["/me"]?.get?.security);
     const preflight = await app(
       new Request(base + "/api/drafts", {
@@ -215,6 +218,12 @@ test("SSR dashboard forms preserve ownership, escape content, and manage drafts 
     assert.match(detail, /--draft /);
     assert.equal((await api(`/api/drafts/${draftId}`, "GET")).status, 200);
     assert.equal((await post(path + "/disable")).status, 303);
+    const disabledPage = await (await get(path)).text();
+    assert.match(disabledPage, /Enable public access/);
+    assert.doesNotMatch(disabledPage, /\/v\/1\/raw/);
+    assert.match(disabledPage, /Use document title/);
+    assert.equal((await post(path + "/document-title")).status, 303);
+    assert.match(await (await get(path)).text(), /Project roadmap/);
     assert.equal((await app(new Request(publicUrl))).status, 404);
     assert.equal((await get(`/d/${draftId}/v/1/raw`)).status, 404);
     assert.match(await (await get("/dashboard?status=published")).text(), /No drafts match/);
@@ -268,6 +277,8 @@ test("SSR dashboard forms preserve ownership, escape content, and manage drafts 
     const minted = await post("/cli/auth/keys", { name: "Work laptop" });
     assert.equal(minted.status, 200);
     const keyPage = await minted.text();
+    assert.ok(keyPage.includes("postplan auth login --api-url https://plans.example.com"));
+    assert.doesNotMatch(keyPage, /postplan auth set|--api-url https:\/\/\*\./);
     const token = keyPage.match(/pp_[a-f0-9]{64}/)?.[0];
     assert.ok(token);
     assert.doesNotMatch(await (await get("/cli/auth")).text(), new RegExp(token));

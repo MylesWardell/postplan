@@ -114,6 +114,7 @@ select:focus-visible {
   font-weight: 650;
 }
 .identity {
+  min-width: 0;
   margin-left: auto;
   display: flex;
   align-items: center;
@@ -121,7 +122,13 @@ select:focus-visible {
   font-size: 13px;
   color: var(--muted);
 }
+.account-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .identity button {
+  white-space: nowrap;
   background: none;
   border: 0;
   color: var(--muted);
@@ -398,6 +405,7 @@ details p {
   margin-top: 15px;
 }
 .notice {
+  overflow-wrap: anywhere;
   padding: 15px 20px;
   border: 1px solid #cddfcb;
   border-radius: 8px;
@@ -412,6 +420,14 @@ details p {
   margin: 18px 0;
   user-select: all;
   line-height: 1.8;
+}
+.table-scroll strong {
+  display: block;
+  max-width: 30ch;
+  overflow-wrap: anywhere;
+}
+form + form {
+  margin-top: 12px;
 }
 .narrow {
   max-width: 620px;
@@ -462,6 +478,11 @@ footer .shell {
   display: flex;
   justify-content: space-between;
   gap: 16px;
+}
+@media (max-width: 520px) {
+  .hero + .stats {
+    grid-template-columns: 1fr;
+  }
 }
 @media (max-width: 760px) {
   .shell {
@@ -516,7 +537,7 @@ footer .shell {
     max-width: 120px;
   }
   .grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   td,
   th {

@@ -1,5 +1,7 @@
 import type { Session } from "#auth/types";
+import { config } from "#config";
 import type { ApiKeySummary } from "@postplan/api";
+import { getHomeUrl } from "@postplan/store/public-url";
 
 import { Layout } from "../layout";
 import { date } from "../shared";
@@ -12,6 +14,12 @@ export interface KeysPageProps {
 }
 
 export function KeysPage({ session, keys, token, keyName }: KeysPageProps) {
+  const home = getHomeUrl({ publicBaseUrl: config.publicBaseUrl, requestBaseUrl: "" });
+  // Never put an untrusted Host header into a command users paste into a shell.
+  const origin = home && URL.canParse(home) ? new URL(home).origin : "";
+  const login = /^https?:\/\/[a-z0-9.:[\]-]+$/i.test(origin)
+    ? `postplan auth login --api-url ${origin}`
+    : "postplan auth login --api-url YOUR_SERVER_ORIGIN";
   return (
     <Layout title="API keys" session={session} active="keys">
       <p class="eyebrow">Developer settings</p>
@@ -25,10 +33,11 @@ export function KeysPage({ session, keys, token, keyName }: KeysPageProps) {
         <section class="notice" role="status">
           <h2>{keyName} is ready</h2>
           <p>
-            Copy this key now. It will only be shown once. Paste it into the CLI login prompt or
-            use:
+            Copy this key now. It will only be shown once. Verify the server address, then paste the
+            key at the login prompt.
           </p>
-          <code class="token">postplan auth set {token}</code>
+          <code class="token">{token}</code>
+          <code>{login}</code>
         </section>
       )}
       <div class="grid">
@@ -52,6 +61,7 @@ export function KeysPage({ session, keys, token, keyName }: KeysPageProps) {
                     <tr key={key.id}>
                       <td>
                         <strong>{key.name}</strong>
+                        {key.id === "key_bootstrap" && <div class="repo">Operator-managed key</div>}
                         <div class="repo">Created {date(key.createdAt)}</div>
                       </td>
                       <td class="muted nowrap">{date(key.lastUsedAt)}</td>
@@ -87,8 +97,10 @@ export function KeysPage({ session, keys, token, keyName }: KeysPageProps) {
         </aside>
       </div>
       <div class="hint">
-        <span>API keys grant access to all drafts in your account. Keep them private.</span>
-        <code>postplan auth login</code>
+        <span>
+          Use this fork’s CLI. Each key grants access to all your drafts. Keep it private.
+        </span>
+        {!token && <code>{login}</code>}
       </div>
     </Layout>
   );
