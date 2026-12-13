@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { expect, test, vi } from "vitest";
 
+import { config } from "#config";
 import { createDrizzleStore } from "@postplan/store-drizzle";
 import { createDatabase } from "@postplan/store-drizzle/client";
 import { migrateDatabase } from "@postplan/store-drizzle/migrate";
@@ -99,10 +100,20 @@ test("isolated restore verifies hashes, reader visibility and a missing object",
     const logs = (["log", "info", "warn", "error"] as const).map((method) =>
       vi.spyOn(console, method).mockImplementation(() => undefined),
     );
-    await fetch(server.url.origin + "/api/drafts/private-marker?query=private-marker", {
-      headers: { "x-request-id": "private-marker", authorization: "Bearer private-marker" },
-    });
+    const requestId = crypto.randomUUID();
+    const response = await fetch(
+      server.url.origin + "/api/drafts/private-marker?query=private-marker",
+      {
+        headers: {
+          "x-request-id": "private-marker",
+          [config.requestIdHeader]: requestId,
+          authorization: "Bearer private-marker",
+        },
+      },
+    );
+    expect(response.headers.get("x-request-id")).toBe(requestId);
     const sample = JSON.stringify(logs.map((log) => log.mock.calls));
+    expect(sample).toContain(requestId);
     expect(sample).toContain("/api/drafts/:id");
     expect(sample).not.toContain("private-marker");
     vi.restoreAllMocks();

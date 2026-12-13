@@ -1,10 +1,8 @@
 import type { Session } from "#auth/types";
-import { config } from "#config";
 import type { ApiKeySummary } from "@postplan/api";
-import { getHomeUrl } from "@postplan/store/public-url";
 
 import { Layout } from "../layout";
-import { date } from "../shared";
+import { cliOrigin, date } from "../shared";
 
 export interface KeysPageProps {
   session: Session;
@@ -14,12 +12,7 @@ export interface KeysPageProps {
 }
 
 export function KeysPage({ session, keys, token, keyName }: KeysPageProps) {
-  const home = getHomeUrl({ publicBaseUrl: config.publicBaseUrl, requestBaseUrl: "" });
-  // Never put an untrusted Host header into a command users paste into a shell.
-  const origin = home && URL.canParse(home) ? new URL(home).origin : "";
-  const login = /^https?:\/\/[a-z0-9.:[\]-]+$/i.test(origin)
-    ? `postplan auth login --api-url ${origin}`
-    : "postplan auth login --api-url YOUR_SERVER_ORIGIN";
+  const login = `postplan auth login --api-url ${cliOrigin()}`;
   return (
     <Layout title="API keys" session={session} active="keys">
       <p class="eyebrow">Developer settings</p>

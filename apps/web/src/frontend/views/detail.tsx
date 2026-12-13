@@ -1,6 +1,6 @@
 import { Layout } from "../layout";
 import type { loadDraft } from "../loaders";
-import { date, Status } from "../shared";
+import { date, Status, uploadCommand } from "../shared";
 
 export function DetailPage({
   session,
@@ -146,7 +146,9 @@ export function DetailPage({
                 ? "Uploading a version keeps public access disabled."
                 : "Publish a new version to the same link."}
             </p>
-            <code>postplan upload ./plan.html --draft {draft.draftId}</code>
+            <code>
+              {uploadCommand()} --draft {draft.draftId}
+            </code>
             <details>
               <summary>Delete this draft</summary>
               <p>

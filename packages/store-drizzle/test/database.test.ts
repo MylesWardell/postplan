@@ -20,6 +20,27 @@ import { inventory } from "@postplan/store-drizzle/inventory";
 import { migrateDatabase } from "@postplan/store-drizzle/migrate";
 import * as schema from "@postplan/store-drizzle/schema";
 
+test("reset restores a migrated draft's original label after repeated edits", async () => {
+  const { db, client } = createDatabase(":memory:");
+  const { store, close } = createDrizzleStore(db);
+  try {
+    migrateDatabase(db);
+    await store.initialize({ bootstrapKey: "migration-test" });
+    const owner = { accountId: "acct_bootstrap", draftId: "legacy" };
+    db.insert(schema.drafts)
+      .values({ id: owner.draftId, accountId: owner.accountId, title: "Original" })
+      .run();
+    for (const title of ["First edit", "Second edit"]) {
+      await store.drafts.update({ ...owner, values: { title } });
+    }
+    await store.drafts.update({ ...owner, values: { useDocumentTitle: true } });
+    assert.equal(db.select().from(schema.drafts).get()?.title, "Original");
+  } finally {
+    close();
+    client.close();
+  }
+});
+
 test("inventory can resume safely after a failed PUT or lost publication response", async () => {
   const { db, client } = createDatabase(":memory:");
   const { store, close } = createDrizzleStore(db);

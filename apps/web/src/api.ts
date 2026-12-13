@@ -12,6 +12,7 @@ import {
 } from "@orpc/server/plugins";
 import { ZodToJsonSchemaConverter } from "@orpc/zod";
 
+import { config } from "#config";
 import { notFoundResponse } from "#frontend/response.server";
 import { onlyApplication } from "#lib/host-guard";
 import { router } from "#routers/index";
@@ -83,7 +84,7 @@ export function createApiHandler(
             method: requestMethod(request.method),
             route: routeTemplate(new URL(request.url).pathname),
             status: response?.status ?? 404,
-            requestId: correlationId(request.headers.get("x-request-id")),
+            requestId: correlationId(request.headers.get(config.requestIdHeader)),
             durationMs: Math.round(performance.now() - start),
           }),
         );

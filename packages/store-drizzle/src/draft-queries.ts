@@ -246,7 +246,11 @@ export async function updateOwnedDraft(
             titleOverridden: false,
           }
         : title !== undefined
-          ? { title, titleOverridden: true }
+          ? {
+              title,
+              documentTitle: sql`coalesce(${drafts.documentTitle}, ${drafts.title})`,
+              titleOverridden: true,
+            }
           : {}),
       updatedAt: new Date(),
     })

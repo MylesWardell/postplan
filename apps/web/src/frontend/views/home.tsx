@@ -1,6 +1,7 @@
 import type { Session } from "#auth/types";
 
 import { Layout } from "../layout";
+import { uploadCommand } from "../shared";
 
 export function HomePage({ session }: { session: Session | null }) {
   return (
@@ -24,7 +25,7 @@ export function HomePage({ session }: { session: Session | null }) {
           </a>
         </div>
         <div class="hero-terminal">
-          <code>$ postplan upload ./plan.html</code>
+          <code>$ {uploadCommand()}</code>
           <p>Connect your CLI to this server before your first upload.</p>
         </div>
       </section>

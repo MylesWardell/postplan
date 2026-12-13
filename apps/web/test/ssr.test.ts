@@ -151,6 +151,9 @@ test("SSR dashboard forms preserve ownership, escape content, and manage drafts 
     assert.equal(dashboard.status, 200);
     assert.match(dashboard.headers.get("content-security-policy")!, /form-action 'self'/);
     const dashboardHtml = await dashboard.text();
+    const uploadCommand = "postplan upload ./plan.html --api-url https://plans.example.com";
+    assert.ok(dashboardHtml.includes(uploadCommand));
+    assert.ok((await (await get("/", "")).text()).includes(uploadCommand));
     assert.match(dashboardHtml, /<link rel="stylesheet" href="\/assets\/styles.css"[^>]*>/);
     assert.doesNotMatch(dashboardHtml, /<style[\s>]/);
     assert.match(dashboard.headers.get("content-security-policy")!, /style-src 'self'/);
@@ -215,7 +218,7 @@ test("SSR dashboard forms preserve ownership, escape content, and manage drafts 
     assert.match(detail, /&lt;script&gt;/);
     assert.doesNotMatch(detail, /<script>alert/);
     assert.match(detail, /Version history/);
-    assert.match(detail, /--draft /);
+    assert.ok(detail.includes(`${uploadCommand} --draft ${draftId}`));
     assert.equal((await api(`/api/drafts/${draftId}`, "GET")).status, 200);
     assert.equal((await post(path + "/disable")).status, 303);
     const disabledPage = await (await get(path)).text();
