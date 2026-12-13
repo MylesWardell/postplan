@@ -38,6 +38,7 @@ The Cloudflare Worker deployment was built for my personal use, optimized to be 
 - [Development](docs/development.md)
 - [Configuration and authentication](docs/configuration.md)
 - [Architecture and API](docs/architecture.md)
+- [Product and engineering audit, December 2026](docs/product-audit.md)
 - [AWS deployment](infra/terraform/README.md)
 - [Cloudflare deployment](packages/cloudflare/README.md)
 - [Benchmarks](benchmark/cloudflare/README.md)
