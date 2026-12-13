@@ -96,7 +96,6 @@
     "@opentelemetry/sdk-trace": "^3.0.0",
     "@orpc/client": "catalog:",
     "@orpc/contract": "catalog:",
-    "@orpc/evlog": "catalog:",
     "@orpc/json-schema": "catalog:",
     "@orpc/openapi": "catalog:",
     "@orpc/opentelemetry": "catalog:",

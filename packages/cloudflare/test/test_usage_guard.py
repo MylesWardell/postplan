@@ -1,6 +1,7 @@
 import copy
 from datetime import datetime, timezone
 import json
+import sqlite3
 import sys
 from pathlib import Path
 import unittest
@@ -56,6 +57,7 @@ class FakeClient:
         self.calls = []
         self.fail = set()
         self.latch = False
+        self.budget = {"reads": 0, "writes": 0, "bytes": 0}
         self.public = True
         self.crons = [{"cron": "*/5 * * * *"}]
         self.worker_domains = [
@@ -128,7 +130,9 @@ class FakeClient:
         if sql.startswith("INSERT"):
             self.latch = True
         rows = []
-        if sql.startswith("SELECT killed") and self.latch:
+        if sql.startswith("SELECT reads"):
+            rows = [self.budget] if self.budget else []
+        elif sql.startswith("SELECT killed") and self.latch:
             rows = [{"killed": 1}]
         elif sql.startswith("SELECT name") and self.latch:
             rows = [{"name": "usage_guard"}]
@@ -136,6 +140,61 @@ class FakeClient:
 
 
 class UsageTests(unittest.TestCase):
+    def test_declining_budget_warns_before_exhaustion_without_invoking_kill(self):
+        for name, limit in guard.CAPACITY.items():
+            for used in (int(limit * 0.9) + 1, limit - 1, limit):
+                with self.subTest(metric=name, used=used):
+                    client = FakeClient()
+                    client.budget[name] = used
+                    report = guard.execute(client, POLICY, "monitor", NOW)
+                    self.assertEqual(report["status"], "warning")
+                    self.assertEqual(report["storage_budget"][name]["remaining"], limit - used)
+                    self.assertIn(name, report["warnings"][0])
+                    self.assertFalse(report["controls"] or report["reasons"] or client.latch)
+                    self.assertTrue(client.public)
+                    self.assertTrue(client.crons)
+
+    def test_missing_or_malformed_advisory_does_not_stop_or_mask_a_breach(self):
+        for bad in (None, {"reads": True}, {"reads": 250001}, {"reads": -1}, {"reads": 30}):
+            client = FakeClient()
+            client.budget = bad
+            self.assertEqual(guard.execute(client, POLICY, "monitor", NOW)["status"], "warning")
+            self.assertFalse(client.latch)
+            client.fail.add("/graphql")
+            self.assertEqual(guard.execute(client, POLICY, "monitor", NOW)["status"], "stopped")
+            self.assertTrue(client.latch)
+
+    def test_recovery_requires_manual_action_and_preserves_reservations(self):
+        client = FakeClient()
+        client.budget["reads"] = 225000
+        guard.execute(client, POLICY, "kill", NOW)
+        report = guard.execute(client, POLICY, "audit", NOW)
+        self.assertEqual(report["status"], "would_stop")
+        self.assertEqual(report["storage_budget"]["reads"]["remaining"], 25000)
+        self.assertTrue(report["warnings"])
+        client.latch = False  # Explicit operator intervention in isolation.
+        report = guard.execute(client, POLICY, "monitor", NOW)
+        self.assertEqual(report["status"], "warning")
+        self.assertFalse(client.public or client.crons or client.latch)
+
+    def test_real_schema_reinitialization_and_latch_recovery_preserve_all_counters(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE drafts (deleted_at INTEGER)")
+        schema = (guard.HERE.parent / "deploy/schema.sql").read_text()
+        db.executescript(schema)
+        db.execute("INSERT INTO usage_guard VALUES (1,1)")
+        db.execute("UPDATE application_budget SET reads=249999, writes=1999, bytes=912")
+        db.executescript(schema)
+        self.assertEqual(db.execute("SELECT killed FROM usage_guard").fetchone(), (1,))
+        db.execute("UPDATE usage_guard SET killed=0 WHERE id=1")
+        self.assertEqual(db.execute("SELECT reads,writes,bytes FROM application_budget").fetchone(),
+                         (249999, 1999, 912))
+        for name, limit in guard.CAPACITY.items():
+            db.execute(f"UPDATE application_budget SET {name}=?", (limit,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(f"UPDATE application_budget SET {name}={name}+1")
+
     def test_empty_infrequent_access_series_is_not_paid_storage(self):
         data = sample()
         groups = data["data"]["viewer"]["accounts"][0]["r2Storage"]

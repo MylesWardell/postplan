@@ -10,7 +10,7 @@ export function toHttpError(error: unknown): {
   const status =
     COMMON_ERROR_STATUS_MAP[failure.code as keyof typeof COMMON_ERROR_STATUS_MAP] ?? 500;
   if (status >= 500) {
-    console.error(error);
+    console.error(JSON.stringify({ event: "server_failure", status }));
   }
   return { failure, status };
 }

@@ -15,6 +15,8 @@ from urllib.request import Request, urlopen
 HERE = Path(__file__).resolve().parent
 API = "https://api.cloudflare.com/client/v4"
 PAGE_SIZE = 1000
+# Mirror deploy/schema.sql. These are lifetime reservations, independent of analytics.
+CAPACITY = {"reads": 250000, "writes": 2000, "bytes": 1073741824}
 CLASS_A = set(
     "ListBuckets PutBucket ListObjects PutObject CopyObject CompleteMultipartUpload CreateMultipartUpload LifecycleStorageTierTransition ListMultipartUploads UploadPart UploadPartCopy ListParts PutBucketEncryption PutBucketCors PutBucketLifecycleConfiguration".split()
 )
@@ -343,6 +345,21 @@ def check_exposure(client, policy):
         raise GuardError("Workers subscription changed; review free-tier policy")
 
 
+def storage_headroom(client, policy):
+    rows = client.sql(
+        policy, "SELECT reads, writes, bytes FROM application_budget WHERE id=1"
+    )[0]["results"]
+    if len(rows) != 1:
+        raise GuardError("Missing storage budget")
+    budget = {}
+    for name, limit in CAPACITY.items():
+        used = rows[0][name]
+        if type(used) is not int or not 0 <= used <= limit:
+            raise GuardError("Invalid storage budget")
+        budget[name] = {"used": used, "remaining": limit - used, "limit": limit}
+    return budget
+
+
 def execute(client, policy, mode, now):
     report = {
         "checked_at": now.isoformat(),
@@ -350,6 +367,8 @@ def execute(client, policy, mode, now):
         "mode": mode,
         "limits": policy["limits"],
         "metrics": {},
+        "storage_budget": {},
+        "warnings": [],
         "reasons": [],
         "controls": [],
     }
@@ -372,6 +391,15 @@ def execute(client, policy, mode, now):
             report["reasons"].append(
                 str(error) if isinstance(error, GuardError) else "Usage check failed"
             )
+        # This advisory query must never trigger a shutdown or delay a required stop.
+        if not report["reasons"] or mode == "audit":
+            try:
+                report["storage_budget"] = storage_headroom(client, policy)
+                for name, metric in report["storage_budget"].items():
+                    if metric["remaining"] * 10 <= metric["limit"]:
+                        report["warnings"].append(f"Lifetime {name} at or below 10% remaining")
+            except Exception:
+                report["warnings"].append("Lifetime storage budget unavailable")
     if report["reasons"] and mode != "audit":
         report["controls"] = kill(client, policy)
     report["status"] = (
@@ -379,6 +407,8 @@ def execute(client, policy, mode, now):
     )
     if any(not control["ok"] for control in report["controls"]):
         report["status"] = "stop_incomplete"
+    if report["status"] == "healthy" and report["warnings"]:
+        report["status"] = "warning"
     # No code path enables ingress or resets the persistent latch.
     return report
 
@@ -401,6 +431,9 @@ def main():
         }
     output = json.dumps(report, indent=2)
     print(output)
+    if os.getenv("GITHUB_ACTIONS"):
+        for warning in report.get("warnings", []):
+            print(f"::warning::{warning}")
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             summary.write("## Cloudflare usage guard\n\n```json\n" + output + "\n```\n")

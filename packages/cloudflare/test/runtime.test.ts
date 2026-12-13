@@ -7,6 +7,10 @@ import {
 import { env } from "cloudflare:workers";
 import { afterEach, expect, test, vi } from "vitest";
 
+import applicationSchema from "../deploy/schema.sql?raw";
+import { applicationStorage } from "../src/application-storage";
+import { cleanup } from "../src/cleanup";
+import { fixtureMigrations } from "../src/fixture-migrations";
 import { cloudflareGateway } from "../src/gateway";
 import { r2Storage } from "../src/r2";
 import { limiterName, validateRule } from "../src/rate-limit";
@@ -67,8 +71,8 @@ test("Cloudflare logs only failures with bounded metadata, not credentials", asy
   const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
   const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
   const response = await handleCloudflareRequest(
-    new Request("http://foreign.example/private", {
-      headers: { authorization: "Bearer secret", "cf-ray": "failure-ray" },
+    new Request("http://foreign.example/private?code=secret", {
+      headers: { authorization: "Bearer secret", "x-request-id": "secret" },
     }),
     env,
     async () => new Response("unused"),
@@ -79,12 +83,27 @@ test("Cloudflare logs only failures with bounded metadata, not credentials", asy
   expect(record).toEqual({
     event: "request_failure",
     method: "GET",
-    path: "/private",
+    route: "/unknown",
     status: 400,
-    requestId: "failure-ray",
-    clientIp: null,
   });
   expect(warning.mock.calls[0]![0]).not.toContain("secret");
+
+  const blocked = await handleCloudflareRequest(
+    new Request("http://localhost:5173/d/secret/v/123/raw?query=secret", {
+      headers: { "cf-connecting-ip": "192.0.2.1", "cf-ray": "0123456789abcdef-SYD" },
+    }),
+    env,
+    async () => new Response("unused"),
+  );
+  expect(blocked.status).toBe(503);
+  expect(JSON.parse(String(error.mock.calls[0]![0]))).toEqual({
+    event: "request_failure",
+    method: "GET",
+    route: "/d/:id/v/:id/raw",
+    status: 503,
+    requestId: "0123456789abcdef-SYD",
+  });
+  error.mockClear();
 
   const serverFailure = await handleCloudflareRequest(
     new Request("http://localhost:5173/healthz"),
@@ -119,6 +138,40 @@ test("D1 rolls back failed batches; zero-row predicates do not abort later state
     db.prepare("INSERT INTO probe VALUES ('a', 1)"),
   ]);
   expect(await db.prepare("SELECT used FROM probe WHERE id='a'").first("used")).toBe(1);
+});
+
+test("guard recovery and reinitialization never refund the last document read", async () => {
+  const db = env.POSTPLAN_DB;
+  const initialize = () =>
+    db.batch(
+      applicationSchema
+        .split(";")
+        .filter((sql) => sql.trim())
+        .map((sql) => db.prepare(sql)),
+    );
+  await db.batch(fixtureMigrations.map((sql) => db.prepare(sql)));
+  await initialize();
+  const storage = applicationStorage(db, env.HTML_BUCKET);
+  await storage.putHtml("fixture", "test");
+  await db.exec("UPDATE application_budget SET reads=249999; INSERT INTO usage_guard VALUES (1,1)");
+  await initialize();
+  await expect(storage.getHtml("fixture")).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
+  await db.exec("UPDATE usage_guard SET killed=0 WHERE id=1");
+  expect(await new Response(await storage.getHtml("fixture")).text()).toBe("test");
+  await initialize();
+  await expect(storage.getHtml("fixture")).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
+  expect(await db.prepare("SELECT reads,writes,bytes FROM application_budget").first()).toEqual({
+    reads: 250000,
+    writes: 1,
+    bytes: 4,
+  });
+});
+
+test("scheduled cleanup surfaces missing schema and resumes after initialization", async () => {
+  await env.POSTPLAN_DB.exec("CREATE TABLE usage_guard (id INTEGER PRIMARY KEY, killed INTEGER)");
+  await expect(cleanup(env)).rejects.toThrow();
+  await env.POSTPLAN_DB.batch(fixtureMigrations.map((sql) => env.POSTPLAN_DB.prepare(sql)));
+  await cleanup(env);
 });
 
 test("D1 conditional capacity reservation never exceeds the budget under concurrency", async () => {
